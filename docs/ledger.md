@@ -100,6 +100,14 @@ A run that used `--routing` ([routing.md](routing.md), DarkFactory#12) adds fiel
 
 A run driven by the reusable workflow ([actions.md](actions.md#choosing-the-runner), DarkFactory#14) records where each issue ran. The orchestrator adds four fields to the `dispatch` event and the same four attributes to the started run marker (`runner=`, `runner_labels=`, `runner_os=`, `runner_arch=`): the kind (`self-hosted` or `github-hosted`, as the runner itself reports it through `RUNNER_ENVIRONMENT`), its labels, `RUNNER_OS` and `RUNNER_ARCH`. The **Issues** table gains a `Runner` column (after `Provider / model` when both are present) with one entry per distinct place the issue's attempts ran, for example `self-hosted [self-hosted, linux, x64] Linux/X64`. It is additive: a stream with no `runner` field renders exactly as before, with no column, and in a mixed stream an attempt without the field shows `-`. Nothing is guessed from the board or the machine the ledger is built on. A local run, with no runner variables, writes none of these fields.
 
+## Why a run ended and which generation it was
+
+A run driven by [`darkfactory.drive`](orchestrate.md#driving-a-board) (DarkFactory#15) adds fields and two events, all additive:
+
+* `run_start` gains `generation` (1 for a run no successor started, then 2, 3, ... along a chain of self-dispatched runs), `time_budget_s` and `failure_budget`.
+* `drive_stop` (`reason`: `paused`, `failure-budget` or `time-budget`) is emitted by the orchestrator when the gate refuses a start. `drive_end` is emitted after `run_end` with `stop` (`complete`, `waiting`, `paused`, `failure-budget`, `time-budget`, `no-ready` or `refused`), `exit_code`, `generation`, `completed`, `failed`, `waiting` (the issue keys), `dispatchable`, `successor` (whether a successor run was dispatched), `successor_reason`, `pause_reason`, `elapsed_s` and `refused`. Both are known event types.
+* The **Run** table's segment row gains `; generation N` and `; stopped: <stop>` when those fields are present, for example `ended; 38m 02s; passes 6; generation 2; stopped: time-budget`. A stream without them renders exactly as before (the golden files are unchanged and a test builds both). `drive_end` also fills the generation when `run_start` had none.
+
 ## Unknown events and malformed lines
 
 * An event whose type the ledger does not know is **kept**: every one is counted in the Events table (`no (preserved below)`), attributed to its issue in the notes when it has an `issue`, and listed in full in the *Unknown event types* section with its line number. Repair events from DarkFactory#6 therefore appear whatever they are called; the ones named in `REPAIR_ATTEMPT_EVENTS` are additionally counted as repair attempts.

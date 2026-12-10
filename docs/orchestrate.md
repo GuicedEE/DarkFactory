@@ -46,6 +46,38 @@ python -m darkfactory.orchestrate 99 --snapshot tests/fixtures/orchestrate/five-
    The board decides, not the exit code: a run that set In Review and then exited 3 is a `review` with the exit code in the detail. A finished marker with the outcome is posted every time.
 9. After each issue finishes the board is refetched and revalidated and newly unblocked issues are promoted, so the next pass sees them. The loop ends when a pass dispatches nothing, or after `--max-slices` passes. The final report says why every unfinished issue was not dispatched.
 
+## Driving a board
+
+`python -m darkfactory.drive` ([DarkFactory#15](https://github.com/GuicedEE/DarkFactory/issues/15)) wraps the orchestrator so it keeps working until the board is complete or the maintainer says otherwise. It takes every option of `darkfactory.orchestrate` and adds the ones below. The orchestrator is unchanged in behaviour; it gained a `gate` it asks **before every start** (and before a scenario-author run), and `orchestrate.build` and `build_parser` so the drive builds it the same way. Everything else already existed: after each issue finishes the board is re-read and revalidated (`ensure_valid`), the Blocked issues whose native blockers are satisfied are promoted (an issue In Review counts as satisfied) and the next slice starts, within one run. An issue that is truly Blocked (a run marker: a decision, a protected action, a missing secret, a failure) is never retried or promoted by the tool; the run goes on with the others.
+
+```text
+python -m darkfactory.drive <project> [orchestrate options] [--time-budget-minutes M] [--failure-budget N]
+        [--generation G] [--max-generation G] [--tracking-issue N] [--repository OWNER/REPO]
+python -m darkfactory.drive dispatch        # the successor run, from the DF_* environment (docs/actions.md)
+```
+
+Each default also comes from an environment variable: `DF_TIME_BUDGET_MINUTES` (0 or unset: 320, kept 5 minutes inside `DF_JOB_TIMEOUT_MINUTES` when that is set), `DF_FAILURE_BUDGET` (3), `DF_GENERATION` (1), `DF_MAX_GENERATION` (20), `DF_TRACKING_ISSUE`, `DF_REPOSITORY`, `DF_PAUSED_VAR` (the value of `DARK_FACTORY_PAUSED` at the start of the job), `DF_RUN_ID` and `DF_RUN_URL`. `--max-slices 0` means unlimited. It rehearses like the orchestrator: `python -m darkfactory.drive 99 --snapshot tests/fixtures/orchestrate/five-issues.json --executor fake --plan tests/fixtures/orchestrate/plan.json`.
+
+**Stop conditions.** The run ends with exactly one, returned as a structured result (`DriveResult`, printed with `--json` under `drive`), an exit code, and the status comment:
+
+| Stop | Exit | When |
+| --- | --- | --- |
+| `complete` | 0 | No unfinished issue is left: all are In Review, Done, closed or parked. |
+| `waiting` | 10 | Every unfinished issue waits on the maintainer: Blocked after a run (protected action, decision, missing secret, failure), Blocked with no native blocker, held by an open off-board blocker, or waiting on one of those. Listed with the reason. |
+| `paused` | 11 | The pause switch is on (below). The issue in flight finished. |
+| `failure-budget` | 12 | `--failure-budget` issues ended `failed` in this run (default 3; 0 turns it off). An issue the subagent itself left Blocked is not a failure. |
+| `time-budget` | 13 | `--time-budget-minutes` have passed. The issue in flight finished. |
+| `no-ready` | 14 | Nothing is dispatchable and the board is neither complete nor waiting (held issues, interrupted runs, Backlog, or the `--max-slices` cap with Ready work left). |
+| refused | 2 | The board is invalid, incomplete or unreadable, preflight failed, or the arguments are bad. `130`: interrupted. |
+
+Order of precedence when the gate stops the run: `paused`, then `failure-budget`, then `time-budget`; a board with nothing left is `complete` whatever the gate said. The orchestrator's own exit codes (0, 1, 2, 130) are unchanged for `darkfactory.orchestrate`.
+
+**Pause.** The pause check is an injectable function, `make_pause_check(ops, repository, tracking_issue, paused_at_start=...)`, returning why the board is paused or `None`. It reads the repository variable `DARK_FACTORY_PAUSED` (`true`, any case) and the label `factory-paused` on the tracking issue through `Ops.repo_variable` and `Ops.issue_labels` (both `GhOps` and `MemoryOps` implement them), before every start. No new start after it says paused; what is in flight finishes; resume is removing the switch, and the next run continues because the state is the board and the run markers. An unreadable label holds the starts; an unreadable variable falls back to its value at the start of the job. `docs/actions.md#keeping-the-board-moving` has the details and limits.
+
+**Successor.** `decide_successor` says whether to dispatch a fresh run: only after `time-budget`, or `no-ready` with dispatchable work left; only when this run completed at least one issue; only below `--max-generation`; never when paused now, in a dry run, or after `complete`, `waiting`, `paused` or `failure-budget`. The workflow's `successor` job performs the `gh workflow run`.
+
+**Status comment.** `post_status` writes one comment per run id on the tracking issue through `Ops.upsert_comment` (the first line is its marker, so a re-run updates it) and the same text to the step summary; a run that completed nothing and ends in the same state as the newest status comment posts nothing. See [actions.md](actions.md#the-board-status-comment). Events: `run_start` gains `generation`; `drive_stop` and `drive_end` are new ([ledger.md](ledger.md#why-a-run-ended-and-which-generation-it-was)).
+
 ## The scenario author
 
 [DARK-FACTORY-SCENARIOS.md](https://github.com/GuicedEE/DevelopmentSuite/blob/master/docs/DARK-FACTORY-SCENARIOS.md) separates the party that checks the work from the party that does it. The brief contract starts an implementer only when the issue has a scenario or a skip, so without this step an issue with neither would be held for want of one. By default the orchestrator now produces it. `--no-scenario-author` (library: `scenario_author=False`) restores the earlier behaviour: such an issue is held with "no scenario" and nothing runs.
@@ -218,6 +250,8 @@ The executor clones `clone_url` to the isolated path (a read of the remote) and 
 ```text
 python -m unittest discover -s tests -t .
 ```
+
+`tests/test_drive.py` covers the drive on the same fixture board with an injected clock: a chain worked in blocker order to `complete`, a time-budget run and its successor, pause and resume, a decision-blocked issue, the failure budget, the successor rules, the generation cap, the status comment and the completion comment.
 
 `tests/test_scenario.py` covers the scenario author on the same fixture board with the plan's scenarios removed (`tests/fixtures/orchestrate/plan-no-scenarios.json`, also usable for a rehearsal: `python -m darkfactory.orchestrate 99 --snapshot tests/fixtures/orchestrate/five-issues.json --executor fake --plan tests/fixtures/orchestrate/plan-no-scenarios.json`): ordering, the author's brief, held and failed cases, the push-authority hold, events, and one test against local bare git repositories. The fake executor that also plays the author is `darkfactory.scenario.FakeScenarioExecutor`.
 

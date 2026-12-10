@@ -15,6 +15,7 @@ The protocol and guardrails live with the rest of the suite documentation in Dev
 | Queue resolver | Read a Projects v2 board and print Ready issues in blocker order, grouped into parallel slices | [DarkFactory#2](https://github.com/GuicedEE/DarkFactory/issues/2) |
 | Board validator | Fail any issue missing labels, estimates, forecast dates or matching blockers | [DarkFactory#3](https://github.com/GuicedEE/DarkFactory/issues/3) |
 | Orchestrator | Work the next parallel slice with one subagent per issue | [DarkFactory#4](https://github.com/GuicedEE/DarkFactory/issues/4) |
+| Board drive | Keep working until the board is complete, with stop conditions, a pause switch, a status comment and a self re-dispatch before the job limit | [DarkFactory#15](https://github.com/GuicedEE/DarkFactory/issues/15) |
 | Run ledger | Record progress, cost and human interventions for each run | [DarkFactory#1](https://github.com/GuicedEE/DarkFactory/issues/1) |
 
 ## Running it from GitHub Actions
