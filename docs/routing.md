@@ -303,6 +303,10 @@ Recorded by the maintainer on 2026-12-10 on the issue ([DarkFactory#12](https://
 
 The brief is on stdin, the working directory is the isolated clone (inherited, no `-C`, so it works through a launcher), the output is captured in the log directory (`<repo>-<n>-a<attempt>[-r<repair>]-codex.out.txt`, and `-t2`, `-t3` for a second run of the same attempt) and the time cap is the route's `budget.minutes`. `CODEX_API_KEY` is removed from the subagent's environment. The executor refuses to run (an `ExecutorError`, reported as a run that could not start) if the arguments, the launcher or the extra arguments contain `--dangerously-bypass-approvals-and-sandbox`, `--yolo`, `--full-auto`, `danger-full-access`, a missing or second `-s`, an approval policy other than `never`, a `sandbox_mode` or writable-root override, or `--add-dir`. Preflight (`codex --version`, `codex exec --help` for the flags it needs, `codex login status`) feeds the router's availability as `cli-missing` or `not-logged-in`; no credential file is read and none is printed.
 
+### Delivery from outside the sandbox
+
+The `workspace-write` sandbox keeps `.git` read-only (DarkFactory#8, DarkFactory#19), so a Codex subagent cannot commit or push. `CodexExecutor` therefore briefs the subagent with `RunRequest.executor_brief` (edit files, run checks, use `gh`, never `git commit` or `git push`) and, after the run exits 0, commits and pushes the changed files itself from outside the sandbox, refusing any file outside the allowed paths, inside a read-only path, in `.git`, `.codex` or `.agents`, or with a secret-looking name. The step is `darkfactory/delivery.py`; the rules and what the orchestrator does with the result are in [orchestrate.md](orchestrate.md#delivery-by-the-executor-codex-darkfactory19). Network for the push is the executor's own, not the sandbox's. This does not add a sandbox or approval flag: the command line is unchanged.
+
 ### Running Codex through WSL2
 
 Delivery roles run `git`, `gh` and builds, which the native Windows sandbox cannot do under Codex. The route for them is Codex inside WSL2. Not done on the operator machine, so none of this has been run:

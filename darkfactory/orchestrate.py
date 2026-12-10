@@ -239,6 +239,7 @@ class Candidate:
     base_sha: str = ""
     clone_url: str = ""
     brief: str = ""
+    executor_brief: str = ""             # the variant for a subagent whose executor commits and pushes (DarkFactory#19)
     workdir: str = ""
     route: "rt.Route | None" = None      # the routing decision for the implementer run (--routing); None without routing
 
@@ -268,16 +269,43 @@ DELIVERY RULES
 - Never publish, release, tag, deploy, delete, change repository or organisation settings, or read
   secrets or the keys folder."""
 
+# DarkFactory#19: the delivery rules of a subagent whose sandbox keeps .git read-only (Codex workspace-write). The executor,
+# outside the sandbox, commits and pushes after the subagent exits (darkfactory/delivery.py).
+_DELIVERY_EXECUTOR = """\
+DELIVERY RULES
+- Resolve the board identifiers, do not hard-code them:
+    gh project view {project} --owner {owner} --format json --jq .id
+    gh project field-list {project} --owner {owner} --format json --jq '.fields[] | select(.name=="Status") | {{id, options: [.options[] | {{name, id}}]}}'
+    gh project item-list {project} --owner {owner} --limit 200 --format json --jq '.items[] | select(.content.repository=="{repo}" and .content.number=={number}) | .id'
+- The orchestrator has already set the status to In Progress and recorded the run. Do not start a second run.
+- Do NOT run `git add`, `git commit`, `git pull`, `git push` or any other command that writes to `.git`: the sandbox of this
+  run keeps `.git` read-only, so they fail. Leave your edits as uncommitted changes in the working tree of the clone. Run
+  your local checks and use `gh` as usual.
+- After you exit, the executor (outside the sandbox) lists the changed and untracked files and refuses the whole delivery,
+  naming the file, if any is outside your allowed paths or inside a read-only path. Otherwise it commits exactly those files
+  with the message `{message}`, ending with the line `Co-Authored-By: {co_author}`, runs `git pull --rebase origin {branch}`,
+  pushes with `git push origin HEAD:{branch}` (never forced) and verifies the commit on origin/{branch}. So the commit SHA
+  does not exist yet while you work: do not invent one. The orchestrator records it on the issue.
+- Tick the satisfied acceptance checkboxes in the issue body (`gh issue edit {number} --repo {repo} --body-file <file>`),
+  leave the others unticked, and post the evidence comment in the template form. Say in it that the executor commits and
+  pushes your changes after you exit, list the files you changed, and give the commands you ran and their actual results.
+- Set the status to In Review. Never set Done and never close the issue. If the executor then refuses or fails the
+  delivery, the orchestrator moves the issue to Blocked itself.
+- Never publish, release, tag, deploy, delete, change repository or organisation settings, or read
+  secrets or the keys folder."""
+
 
 def render_brief(*, owner: str, project: int, c: Candidate, plan: Plan, push_mode: str, push_checked: str,
                  push_authorisation: str | None, agents_md: str, skills: str, scenario: str, context: str,
                  concurrent: list[tuple[str, list[str]]], clone_root_note: str, intro: str | None = None,
-                 diagnosis: str = "", delivery: str | None = None, final_report: str | None = None) -> str:
+                 diagnosis: str = "", delivery: str | None = None, final_report: str | None = None,
+                 executor_delivery: bool = False, commit_message: str = "") -> str:
     """The brief of docs/templates/dark-factory-subagent-brief.md for one issue, every field filled.
 
     ``intro``, ``diagnosis``, ``delivery`` and ``final_report`` are used by the repair brief (docs/repair.md) to replace
     the first sentence, add a section after CONTEXT, and replace the delivery rules and the final-report form. With
-    none of them the text is exactly the plain issue brief."""
+    none of them the text is exactly the plain issue brief. ``executor_delivery`` renders the variant for a subagent that
+    cannot write ``.git``: it edits files and the executor commits and pushes them (DarkFactory#19)."""
     it = c.item
     repo, n = it.repo, it.number
     url = f"https://github.com/{repo}/issues/{n}"
@@ -290,15 +318,20 @@ def render_brief(*, owner: str, project: int, c: Candidate, plan: Plan, push_mod
     read_only = ("\n".join(f"- `{p}` is read-only for you." for p in c.read_only_paths) + "\n") if c.read_only_paths else ""
     others = "\n".join(f"{k} owns {', '.join('`' + p + '`' for p in paths)}. Your allowed paths are disjoint from these."
                        for k, paths in concurrent) or "None."
-    delivery = delivery or plan.get(c.key, repo, "delivery_rules") or _DELIVERY.format(
+    # a plan's `delivery_rules` replace the Claude text only: they would tell a subagent that cannot write .git to commit
+    delivery = delivery or (None if executor_delivery else plan.get(c.key, repo, "delivery_rules")) or (_DELIVERY_EXECUTOR if executor_delivery else _DELIVERY).format(
         project=project, owner=owner, repo=repo, number=n, branch=c.default_branch,
-        co_author=plan.co_author)
+        co_author=plan.co_author, message=commit_message)
+    finish = ("Leave your finished edits uncommitted in the clone (the executor commits them after you exit; do not run git commit or git push)."
+              if executor_delivery else
+              f"Finish with `git status` clean and `git log origin/{c.default_branch}..HEAD` empty.")
+    push_rejected = ("" if executor_delivery else "If a push is rejected, leave the clone in place and name its path and the unpushed commit in your comment.\n")
     maint = plan.maintainer_checkout or "any existing checkout of this repository"
     intro = intro or f'You are a factory subagent delivering GitHub issue {repo}#{n} ("{it.title}").'
     final_report = final_report or f"""FINAL REPORT (brief, this form only)
 Issue: {repo}#{n}
 Status: In Review | Blocked
-Commits: <full SHA> on {repo} {c.default_branch}, or none
+Commits: {"none (the executor commits and pushes after you exit)" if executor_delivery else f"<full SHA> on {repo} {c.default_branch}, or none"}
 Files: <paths changed>
 Acceptance: <met>/<total> met; unmet: <items or none>
 Evidence: <URL of the evidence comment>
@@ -319,9 +352,8 @@ CONTEXT
 
 ISOLATION
 Work only in the isolated clone at {c.workdir}. Do not touch {maint}, which may have unrelated
-uncommitted changes. Finish with `git status` clean and `git log origin/{c.default_branch}..HEAD` empty. {clone_root_note}
-If a push is rejected, leave the clone in place and name its path and the unpushed commit in your comment.
-
+uncommitted changes. {finish} {clone_root_note}
+{push_rejected}
 DELIVERABLES (the only paths you may create or edit)
 {deliverables}
 {read_only}Do not touch any other file.
@@ -660,7 +692,7 @@ class Orchestrator:
         resume_note = (f"An earlier scenario-author attempt ({h.started}) started and never reported an end. Before doing "
                        f"anything, read the issue comments and `git log origin/{branch} -- {scen.scenario_dir(it.repo, it.number)}`, "
                        "and amend what is already pushed instead of adding a second scenario.") if h.interrupted else ""
-        brief = scen.render_author_brief(
+        kw = dict(
             repo=it.repo, number=it.number, title=it.title, project=self.project, owner=self.owner, attempt=k,
             base_sha=sha, branch=branch, clone_url=clone_url, workdir=workdir, push_mode=f["push_mode"],
             push_checked=f["push_checked"], push_authorisation=f["push_authorisation"], agents_md=f["agents_md"],
@@ -668,9 +700,12 @@ class Orchestrator:
             co_author=self.plan.co_author, maintainer_checkout=self.plan.maintainer_checkout,
             clone_root_note="The orchestrator removes the clone after your run when it is clean and fully pushed, and keeps it otherwise; do not delete it yourself.",
             extra_paths=test_paths, read_first=self.plan.get(c.key, it.repo, "read_first"), resume_note=resume_note)
+        brief = scen.render_author_brief(**kw)
         return scen.make_request(key=c.key, repo=it.repo, number=it.number, title=it.title, attempt=k, brief=brief,
                                  workdir=workdir, clone_url=clone_url, branch=branch, base_sha=sha, project=self.project,
-                                 owner=self.owner, extra_paths=test_paths)
+                                 owner=self.owner, extra_paths=test_paths,
+                                 executor_brief=scen.render_author_brief(**kw, executor_delivery=True),
+                                 co_author=self.plan.co_author)
 
     def _execute_author(self, run: scen.AuthorRun) -> RunResult:
         t0 = time.monotonic()
@@ -732,6 +767,23 @@ class Orchestrator:
                              f"Dark Factory orchestrator: {old.label} could not start the {role} run; it continues on {new.label} "
                              f"(rule {new.rule}, profile {new.profile}).")
         return self.router.execute(self.executor, req, first, decide, fell_back)
+
+    def _post_delivered_scenario(self, it: Item, run: scen.AuthorRun, result: RunResult) -> None:
+        """DarkFactory#19: the executor committed and pushed the author's files outside its sandbox, so the author could not
+        name the commit. When the author left no ``Scenario:`` or skip comment, post ``Scenario: <dir> at <sha> (base <sha>)``
+        here, in the form the author is told to use, and only when the pushed files include this issue's ``scenario.md``."""
+        sha = scen.delivered_sha(result)
+        if not sha:
+            return
+        files = [str(f) for f in result.details.get("delivery", {}).get("files", [])]
+        sdir = scen.scenario_dir(it.repo, it.number)
+        if sdir + "scenario.md" not in files:
+            return
+        if scen.inspect_record(self._comments(it), it.repo, it.number).kind is not None:
+            return
+        self.ops.comment(it.repo, it.number, scen.format_scenario_comment(it.repo, it.number, sha, run.base_sha, files))
+        self._event("scenario_comment_posted", issue=it.key, attempt=run.attempt, sha=sha, base_sha=run.base_sha, files=files)
+        self.log(f"  {it.key}: posted the Scenario comment for the executor's commit {sha[:12]}")
 
     def _author_phase(self, chosen: list[Candidate]) -> list[Candidate]:
         """Run the scenario author for every chosen issue with neither a scenario nor a skip, before any implementer.
@@ -811,6 +863,7 @@ class Orchestrator:
                                  f"{final_route.held_reason}. The issue stays Ready and is held; no implementer was started.")
                 self._route_hold(c.key, final_route)
                 continue
+            self._post_delivered_scenario(it, run, result)
             comments = self._comments(it)
             tip, tip_error = None, ""
             try:
@@ -909,11 +962,12 @@ class Orchestrator:
                 context += (f" An earlier attempt ({c.hist.attempt}) was interrupted before it reported an end. Before doing "
                             "anything, read the issue comments and `git log origin/" + c.default_branch + "`, and do not repeat "
                             "work that is already pushed.")
-            c.brief = render_brief(
-                owner=self.owner, project=self.project, c=c, plan=self.plan, push_mode=f["push_mode"],
-                push_checked=f["push_checked"], push_authorisation=f["push_authorisation"], agents_md=f["agents_md"],
-                skills=f["skills"], scenario=f["scenario"], context=context, concurrent=concurrent,
-                clone_root_note="The orchestrator removes the clone after your run when it is clean and fully pushed, and keeps it otherwise; do not delete it yourself.")
+            kw = dict(owner=self.owner, project=self.project, c=c, plan=self.plan, push_mode=f["push_mode"],
+                      push_checked=f["push_checked"], push_authorisation=f["push_authorisation"], agents_md=f["agents_md"],
+                      skills=f["skills"], scenario=f["scenario"], context=context, concurrent=concurrent,
+                      clone_root_note="The orchestrator removes the clone after your run when it is clean and fully pushed, and keeps it otherwise; do not delete it yourself.")
+            c.brief = render_brief(**kw)
+            c.executor_brief = render_brief(**kw, executor_delivery=True, commit_message=self._commit_message(c.item))
         return ready
 
     def _route_phase(self, ready: list[Candidate]) -> list[Candidate]:
@@ -957,12 +1011,18 @@ class Orchestrator:
                     **(self.runner.event_fields() if self.runner else {}))
         self.log(f"  start {c.key} attempt {c.attempt}" + (f" on {c.route.label}" if c.route else ""))
 
+    @staticmethod
+    def _commit_message(it: Item) -> str:
+        """The message of the commit an executor makes for the subagent (DarkFactory#19)."""
+        return f"{it.title} ({scen.issue_repo(it.repo)}#{it.number})"
+
     def _execute(self, c: Candidate) -> RunResult:
         it = c.item
         req = RunRequest(key=c.key, repo=it.repo, number=it.number, title=it.title, attempt=c.attempt, brief=c.brief,
                          workdir=c.workdir, clone_url=c.clone_url, default_branch=c.default_branch,
                          base_sha=c.base_sha, project=self.project, owner=self.owner, allowed_paths=c.allowed_paths,
-                         read_only_paths=c.read_only_paths)
+                         read_only_paths=c.read_only_paths, executor_brief=c.executor_brief,
+                         commit_message=self._commit_message(it), co_author=self.plan.co_author)
         t0 = time.monotonic()
         try:
             if self.router and c.route is not None:
@@ -993,9 +1053,18 @@ class Orchestrator:
             return self._release(c, result)
         if c.route is not None:
             self.report.routes[c.key] = c.route.label
+        delivery = result.details.get("delivery") if isinstance(result.details, dict) else None
+        if isinstance(delivery, dict) and delivery.get("status") == "pushed":
+            self._post_delivery(c, delivery)
         snap = self._fetch()
         self._remember(snap)
         status = snap.by_key()[c.key].status
+        if isinstance(delivery, dict) and delivery.get("status") in ("refused", "failed") and status in (IN_REVIEW, DONE):
+            # the subagent reported In Review before the executor's commit and push: that report does not stand
+            reason = result.error or f"the executor's delivery {delivery.get('status')}"
+            self.ops.comment(it.repo, it.number, self._blocked_comment(c, reason, result))
+            self.ops.set_status(it.repo, it.number, BLOCKED)
+            return self._record(c, IssueOutcome(c.key, c.attempt, "failed", reason, result.elapsed_s))
         verified = None
         verifier_moved = None
         gate_failure: Verdict | None = None
@@ -1052,6 +1121,16 @@ class Orchestrator:
             self.ops.set_status(it.repo, it.number, BLOCKED)
             outcome = IssueOutcome(c.key, c.attempt, "failed", reason, result.elapsed_s)
         return self._record(c, outcome)
+
+    def _post_delivery(self, c: Candidate, delivery: dict) -> None:
+        """Record on the issue the commit the executor made for the subagent (DarkFactory#19): the subagent could not know it."""
+        it = c.item
+        files = "".join(f"\n- `{f}`" for f in delivery.get("files", []))
+        self.ops.comment(it.repo, it.number,
+                         f"<!-- dark-factory:delivery issue={c.key} attempt={c.attempt} sha={delivery.get('head_sha')} -->\n"
+                         f"Dark Factory executor delivery for attempt {c.attempt}: committed and pushed "
+                         f"`{delivery.get('head_sha')}` to `{delivery.get('branch')}` (no force; verified on origin; base "
+                         f"`{delivery.get('base_sha')}`), outside the subagent's sandbox.\n\nFiles committed:{files}")
 
     def _release(self, c: Candidate, result: RunResult) -> IssueOutcome:
         """A routed run that could not start and has no other candidate to go to: back to Ready, held, not failed. The run

@@ -56,6 +56,28 @@ def author_paths(repo: str, number: int, test_paths: list[str] = ()) -> list[str
     return [scenario_dir(repo, number) + "**", *test_paths]
 
 
+def commit_message(repo: str, number: int) -> str:
+    """The message of a scenario commit, as the author brief gives it."""
+    return f"Scenario for {issue_repo(repo)}#{number}"
+
+
+def format_scenario_comment(repo: str, number: int, sha: str, base_sha: str, files: list[str] = ()) -> str:
+    """The ``Scenario:`` comment the orchestrator posts when the executor committed and pushed the author's files and the
+    author left none. Its first line has the form the author is told to use, so :func:`inspect_record` reads it."""
+    listed = "".join(f"\n- `{f}`" for f in files)
+    return (f"Scenario: {scenario_dir(repo, number)} at {sha} (base {base_sha})\n\n"
+            "Posted by the Dark Factory orchestrator: the scenario author's sandbox keeps `.git` read-only, so the executor "
+            "committed the author's files outside the sandbox, pushed them without force and verified the commit on the "
+            f"default branch. The base-revision result and the gaps are in `{scenario_dir(repo, number)}scenario.md`."
+            + (f"\n\nFiles committed:{listed}" if listed else ""))
+
+
+def delivered_sha(result: RunResult) -> str | None:
+    """The commit an executor pushed for this run (``details["delivery"]``), or None."""
+    d = result.details.get("delivery") if isinstance(result.details, dict) else None
+    return d.get("head_sha") if isinstance(d, dict) and d.get("status") == "pushed" and d.get("head_sha") else None
+
+
 # ------------------------------------------------------------------------------------- reading the issue
 
 def scenario_lines(comments: list[str]) -> list[str]:
@@ -209,11 +231,16 @@ def render_author_brief(*, repo: str, number: int, title: str, project: int, own
                         base_sha: str, branch: str, clone_url: str, workdir: str, push_mode: str, push_checked: str,
                         push_authorisation: str | None, agents_md: str, skills: str, prerequisites: str,
                         co_author: str, maintainer_checkout: str | None, clone_root_note: str,
-                        extra_paths: list[str] = (), read_first: str | None = None, resume_note: str = "") -> str:
+                        extra_paths: list[str] = (), read_first: str | None = None, resume_note: str = "",
+                        executor_delivery: bool = False) -> str:
     """The scenario-author brief: the subagent brief template with the author's role, deliverables and delivery rules.
 
     It contains the issue, the owning repository at its base revision and the scenario location. It never contains
-    an implementer's allowed paths, plan, context, branch or diff: none of that exists when the author starts."""
+    an implementer's allowed paths, plan, context, branch or diff: none of that exists when the author starts.
+
+    ``executor_delivery`` renders the variant for an author that cannot write ``.git`` (Codex ``workspace-write``,
+    DarkFactory#19): it leaves the files uncommitted and the executor commits and pushes them; the orchestrator then posts
+    the ``Scenario:`` comment itself when the author did not."""
     name = f"{issue_repo(repo)}-{number}"
     sdir = scenario_dir(repo, number)
     url = f"https://github.com/{repo}/issues/{number}"
@@ -233,6 +260,66 @@ def render_author_brief(*, repo: str, number: int, title: str, project: int, own
                "implementer and you do not implement anything.")
     if resume_note:
         context += " " + resume_note
+    if executor_delivery:
+        finish = ("Leave the finished scenario files uncommitted in the clone (the executor commits them after you exit; "
+                  "do not run git commit or git push).")
+        push_rejected = ""
+        delivery_rules = f"""DELIVERY RULES
+- You do not change the board: no status, no run marker. The orchestrator started no implementer and starts one only
+  after it reads the Scenario or skip comment.
+- Do NOT run `git add`, `git commit`, `git pull`, `git push` or any other command that writes to `.git`: the sandbox of this
+  run keeps `.git` read-only, so they fail. Leave the scenario files as uncommitted changes in the working tree of the
+  clone. Run your checks and use `gh` as usual.
+- After you exit, the executor (outside the sandbox) lists the changed and untracked files and refuses the whole delivery,
+  naming the file, if any is outside the paths above. Otherwise it commits exactly those files with the message
+  `Scenario for {issue_repo(repo)}#{number}`, ending with the line `Co-Authored-By: {co_author}`, runs
+  `git pull --rebase origin {branch}`, pushes with `git push origin HEAD:{branch}` (never forced) and verifies the commit
+  on origin/{branch}.
+- The scenario commit does not exist yet while you work, so do not post a `Scenario:` comment for a scenario and do not
+  invent a SHA: the orchestrator posts `Scenario: {sdir} at <SHA> (base {base_sha})` itself after the executor has pushed.
+  Put the base-revision result and the gaps in `{sdir}scenario.md`.
+- A skip (form 2) is different: change no file, post the skip comment yourself (`gh issue comment {number}
+  --repo {repo} --body-file <file>`) and stop.
+- If you cannot finish, or a protected action is needed, STOP: do not work around it and do not record a Scenario or skip
+  comment. Comment what you attempted and what is needed, and report.
+- Never publish, release, tag, deploy, delete, change repository or organisation settings, or read
+  secrets or the keys folder."""
+        final_report = f"""FINAL REPORT (brief, this form only)
+Issue: {repo}#{number}
+Role: scenario author, attempt {attempt}
+Result: scenario (files ready for the executor to commit) | skipped | stopped
+Scenario: {sdir} (committed by the executor after you exit), or the skip rule, or none
+Base revision result: <what happened when the scenario ran at {base_sha}>
+Acceptance items: <rows>/<total> covered; gaps: <items or none>
+Comment: <URL of the skip comment, or none>
+Blocked or surprising: <one or two lines, or none>"""
+    else:
+        finish = f"Finish with `git status` clean and `git log origin/{branch}..HEAD` empty."
+        push_rejected = "If a push is rejected, leave the clone in place and name its path and the unpushed commit in your comment.\n"
+        delivery_rules = f"""DELIVERY RULES
+- You do not change the board: no status, no run marker. The orchestrator started no implementer and starts one only
+  after it reads your Scenario or skip comment.
+- Commit only the paths above, with the message `Scenario for {issue_repo(repo)}#{number}`, ending with the line
+  `Co-Authored-By: {co_author}`.
+- Then `git pull --rebase origin {branch}` and `git push origin HEAD:{branch}`. Never force-push. No pull request.
+  If a push races another agent, rebase and retry.
+- After the push, verify the commit on origin/{branch}. Then post ONE issue comment (`gh issue comment {number}
+  --repo {repo} --body-file <file>`) whose first line is exactly:
+    Scenario: {sdir} at <full scenario commit SHA> (base {base_sha})
+  followed by the base-revision result and the gaps. A skip comment (form 2) replaces it when a skip rule applies.
+- If the push is rejected, or a protected action is needed, STOP: do not work around it and do not record a
+  Scenario or skip comment. Comment what you attempted, the exact rejection and what is needed, and report.
+- Never publish, release, tag, deploy, delete, change repository or organisation settings, or read
+  secrets or the keys folder."""
+        final_report = f"""FINAL REPORT (brief, this form only)
+Issue: {repo}#{number}
+Role: scenario author, attempt {attempt}
+Result: scenario | skipped | stopped
+Scenario: {sdir} at <full SHA> on {repo} {branch}, or the skip rule, or none
+Base revision result: <what happened when the scenario ran at {base_sha}>
+Acceptance items: <rows>/<total> covered; gaps: <items or none>
+Comment: <URL of the Scenario or skip comment>
+Blocked or surprising: <one or two lines, or none>"""
     return f"""You are a factory scenario author preparing GitHub issue {repo}#{number} ("{title}") for its implementer.
 Read it first: {read_first}
 It is an item on org project {project}.
@@ -261,9 +348,8 @@ REPOSITORY
 
 ISOLATION
 Work only in the isolated clone at {workdir}. Do not touch {maint}, which may have unrelated
-uncommitted changes. Finish with `git status` clean and `git log origin/{branch}..HEAD` empty. {clone_root_note}
-If a push is rejected, leave the clone in place and name its path and the unpushed commit in your comment.
-
+uncommitted changes. {finish} {clone_root_note}
+{push_rejected}
 DELIVERABLES (the only paths you may create or edit)
 {deliverables}
 Do not touch any other file. Never edit anything the implementer will own; you have no knowledge of it.
@@ -281,31 +367,9 @@ issue comment and push nothing:
 CONCURRENT BRIEFS
 None. Your path is this issue's own scenario directory.
 
-DELIVERY RULES
-- You do not change the board: no status, no run marker. The orchestrator started no implementer and starts one only
-  after it reads your Scenario or skip comment.
-- Commit only the paths above, with the message `Scenario for {issue_repo(repo)}#{number}`, ending with the line
-  `Co-Authored-By: {co_author}`.
-- Then `git pull --rebase origin {branch}` and `git push origin HEAD:{branch}`. Never force-push. No pull request.
-  If a push races another agent, rebase and retry.
-- After the push, verify the commit on origin/{branch}. Then post ONE issue comment (`gh issue comment {number}
-  --repo {repo} --body-file <file>`) whose first line is exactly:
-    Scenario: {sdir} at <full scenario commit SHA> (base {base_sha})
-  followed by the base-revision result and the gaps. A skip comment (form 2) replaces it when a skip rule applies.
-- If the push is rejected, or a protected action is needed, STOP: do not work around it and do not record a
-  Scenario or skip comment. Comment what you attempted, the exact rejection and what is needed, and report.
-- Never publish, release, tag, deploy, delete, change repository or organisation settings, or read
-  secrets or the keys folder.
+{delivery_rules}
 
-FINAL REPORT (brief, this form only)
-Issue: {repo}#{number}
-Role: scenario author, attempt {attempt}
-Result: scenario | skipped | stopped
-Scenario: {sdir} at <full SHA> on {repo} {branch}, or the skip rule, or none
-Base revision result: <what happened when the scenario ran at {base_sha}>
-Acceptance items: <rows>/<total> covered; gaps: <items or none>
-Comment: <URL of the Scenario or skip comment>
-Blocked or surprising: <one or two lines, or none>
+{final_report}
 """
 
 
@@ -325,13 +389,15 @@ class AuthorRun:
 
 
 def make_request(*, key: str, repo: str, number: int, title: str, attempt: int, brief: str, workdir: str, clone_url: str,
-                 branch: str, base_sha: str, project: int, owner: str, extra_paths: list[str] = ()) -> AuthorRun:
+                 branch: str, base_sha: str, project: int, owner: str, extra_paths: list[str] = (),
+                 executor_brief: str = "", co_author: str = "") -> AuthorRun:
     """The :class:`RunRequest` of an author run. The role travels in ``env`` (``DARKFACTORY_ROLE=scenario-author``);
     the allowed paths are the issue's scenario directory (and the plan's test paths) and nothing else."""
     req = RunRequest(key=key, repo=repo, number=number, title=title, attempt=AUTHOR_ATTEMPT_OFFSET + attempt, brief=brief,
                      workdir=workdir, clone_url=clone_url, default_branch=branch, base_sha=base_sha, project=project,
                      owner=owner, allowed_paths=author_paths(repo, number, list(extra_paths)), read_only_paths=[],
-                     env={ROLE_ENV: ROLE, SCENARIO_DIR_ENV: scenario_dir(repo, number)})
+                     env={ROLE_ENV: ROLE, SCENARIO_DIR_ENV: scenario_dir(repo, number)}, executor_brief=executor_brief,
+                     commit_message=commit_message(repo, number), co_author=co_author)
     return AuthorRun(key, attempt, base_sha, branch, clone_url, req)
 
 
@@ -451,5 +517,5 @@ def rehearsal_executor(memory, advance) -> FakeScenarioExecutor:
 
 __all__ = ["ROLE", "ROLE_ENV", "SCENARIO_RE", "DEFAULT_ATTEMPTS", "AUTHOR_ATTEMPT_OFFSET", "AuthorRun", "AuthorVerdict",
            "FakeScenarioExecutor", "Recorded", "author_blockers", "author_history", "author_paths", "failure_comment",
-           "find_scenario", "format_author_marker", "inspect_record", "issue_repo", "judge", "make_request",
+           "find_scenario", "format_author_marker", "format_scenario_comment", "delivered_sha", "commit_message", "inspect_record", "issue_repo", "judge", "make_request",
            "names_expected_dir", "render_author_brief", "scenario_dir", "scenario_lines"]
