@@ -17,6 +17,14 @@ The protocol and guardrails live with the rest of the suite documentation in Dev
 | Orchestrator | Work the next parallel slice with one subagent per issue | [DarkFactory#4](https://github.com/GuicedEE/DarkFactory/issues/4) |
 | Run ledger | Record progress, cost and human interventions for each run | [DarkFactory#1](https://github.com/GuicedEE/DarkFactory/issues/1) |
 
+## Layout and tests
+
+Python 3.11+, standard library only, with the GitHub CLI (`gh`) for GitHub access. Everything reads or writes a board snapshot ([darkfactory/snapshot.py](darkfactory/snapshot.py)), so tests run on recorded fixtures.
+
+```
+python -m unittest discover -s tests -t .
+```
+
 ## Status
 
 Planning. Nothing here is released. Work is tracked on the project board above, and the issues above live in this repository.

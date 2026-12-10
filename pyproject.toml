@@ -1,0 +1,9 @@
+[project]
+name = "darkfactory"
+version = "0.0.1"
+description = "Subagent delivery tooling for GuicedEE: queue resolver, board validator, orchestrator and run ledger"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.setuptools]
+packages = ["darkfactory"]
