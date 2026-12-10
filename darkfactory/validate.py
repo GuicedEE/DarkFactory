@@ -53,6 +53,10 @@ class Profile:
     prerequisite_headings: tuple[str, ...] = ("prerequisites",)   # body headings that list dependency links
 
 
+# `factory-*` labels that are state markers, not category labels (DarkFactory#19): `factory-paused` on the tracking issue
+# pauses the board (docs/actions.md) and must not count as a second category.
+NON_CATEGORY_LABELS = frozenset({"factory-paused"})
+
 PROFILES = {
     "dark-factory": Profile("dark-factory", project_label="dark-factory", require_category=True),
     # Older boards (7, 10) used their own labels, so the dark-factory / factory-* rules are dropped.
@@ -153,7 +157,7 @@ def _label_findings(item: Item, profile: Profile) -> list[Finding]:
     if profile.project_label and profile.project_label not in labels:
         out.append(Finding(item.key, "label-project", ERROR, f"missing the `{profile.project_label}` label"))
     if profile.require_category:
-        cats = sorted(l for l in labels if l.lower().startswith("factory-"))
+        cats = sorted(l for l in labels if l.lower().startswith("factory-") and l.lower() not in NON_CATEGORY_LABELS)
         if not cats:
             out.append(Finding(item.key, "label-category", ERROR, "missing a `factory-*` category label"))
         elif len(cats) > 1:

@@ -46,7 +46,7 @@ An item is checked when it is open, not archived and its Status is not Done or N
 | Rule id | Severity | Fails when |
 | --- | --- | --- |
 | `label-project` | error | the item lacks the profile's project label (`dark-factory`) |
-| `label-category` | error | the item does not carry exactly one `factory-*` label |
+| `label-category` | error | the item does not carry exactly one `factory-*` category label (`factory-paused`, the pause switch of the board, is not a category and is not counted) |
 | `label-kind` | error / warn | no `kind:` label (error); more than one (warn) |
 | `status-missing`, `status-unknown` | error | no Status, or one that is not Backlog, Ready, In Progress, Blocked, In Review, Done or No Action |
 | `workstream-missing`, `priority-missing` | error | the board field is empty |

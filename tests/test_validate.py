@@ -108,6 +108,17 @@ class LabelRules(unittest.TestCase):
         self.assertEqual(rules(two), ["label-category"])
         self.assertIn("found 2", two[0].message)
 
+    def test_factory_paused_is_not_a_category_label(self):
+        one = v.validate(mutated("valid", C, labels=["dark-factory", "factory-tooling", "factory-paused", "kind: design"]))
+        self.assertEqual(rules(one), [])
+        upper = v.validate(mutated("valid", C, labels=["dark-factory", "factory-tooling", "Factory-Paused", "kind: design"]))
+        self.assertEqual(rules(upper), [])
+        two = v.validate(mutated("valid", C, labels=["dark-factory", "factory-docs", "factory-tooling", "factory-paused", "kind: design"]))
+        self.assertEqual(rules(two), ["label-category"])
+        self.assertIn("found 2", two[0].message)
+        only_paused = v.validate(mutated("valid", C, labels=["dark-factory", "factory-paused", "kind: design"]))
+        self.assertEqual(rules(only_paused), ["label-category"])
+
     def test_kind_label_missing_is_error_and_duplicate_is_warning(self):
         missing = v.validate(mutated("valid", C, labels=["dark-factory", "factory-tooling"]))
         self.assertEqual([(f.rule, f.severity) for f in missing], [("label-kind", "error")])
