@@ -214,6 +214,33 @@ class ClaudeRun(unittest.TestCase):
         self.assertFalse([a for a in started if "push" in a and a[0] == "git"])
 
 
+class ClaudeUsage(unittest.TestCase):
+    def run_result(self, payload):
+        stub = [sys.executable, "-c", "import sys; print(sys.argv[1])", json.dumps(payload)]
+        res = ClaudeExecutor(stub, clone=False).run(request(Path("."), "unused"))
+        self.assertTrue(res.ok, res)
+        return res
+
+    def test_records_reported_counts_including_zero(self):
+        counts = {"input_tokens": 12, "output_tokens": 0,
+                  "cache_creation_input_tokens": 4, "cache_read_input_tokens": 8}
+        res = self.run_result({"usage": counts, "total_cost_usd": 0.01, "result": "done"})
+        self.assertEqual(res.details["usage"], counts)
+        self.assertEqual(res.details["total_cost_usd"], 0.01)
+        self.assertEqual(res.output, "done")
+
+    def test_keeps_only_valid_counts_from_partial_usage(self):
+        res = self.run_result({"usage": {"input_tokens": 3, "output_tokens": True,
+                                         "cache_read_input_tokens": "5", "unrelated": 42}})
+        self.assertEqual(res.details["usage"], {"input_tokens": 3})
+
+    def test_omits_usage_without_reported_counts(self):
+        for payload in ({}, {"usage": None}, {"usage": []}, {"usage": {}},
+                        {"usage": {"input_tokens": -1, "output_tokens": 1.5}}):
+            with self.subTest(payload=payload):
+                self.assertNotIn("usage", self.run_result(payload).details)
+
+
 class CommandRun(unittest.TestCase):
     def test_placeholders_environment_and_stdin(self):
         with tempfile.TemporaryDirectory() as d:

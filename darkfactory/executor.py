@@ -408,6 +408,16 @@ class ClaudeExecutor:
                           "permission_denials", "stop_reason"):
                     if k in parsed:
                         details[k] = parsed[k]
+                reported_usage = parsed.get("usage")
+                if isinstance(reported_usage, dict):
+                    usage = {}
+                    for key in ("input_tokens", "output_tokens", "cache_creation_input_tokens",
+                                "cache_read_input_tokens"):
+                        count = reported_usage.get(key)
+                        if type(count) is int and count >= 0:
+                            usage[key] = count
+                    if usage:
+                        details["usage"] = usage
         except ValueError:
             pass
         ok = code == 0 and not timed_out and not details.get("is_error", False)
