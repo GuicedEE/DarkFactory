@@ -4,7 +4,9 @@ import io
 import json
 import subprocess
 import sys
+import types
 import unittest
+from unittest import mock
 from dataclasses import replace
 from pathlib import Path
 
@@ -368,12 +370,18 @@ class Cli(unittest.TestCase):
         self.assertIn("--snapshot", err)
 
     def test_live_without_board_module_gives_clear_error(self):
-        import importlib.util
-        if importlib.util.find_spec("darkfactory.board"):
-            self.skipTest("darkfactory.board is present; the lazy-import failure path cannot be exercised")
-        code, _, err = self.run_main("13")
+        with mock.patch.dict(sys.modules, {"darkfactory.board": None}):   # makes the lazy import raise ImportError
+            code, _, err = self.run_main("13")
         self.assertEqual(code, 2)
         self.assertIn("fetch_snapshot", err)
+
+    def test_live_board_is_read_through_fetch_snapshot(self):
+        fake = types.ModuleType("darkfactory.board")
+        calls = []
+        fake.fetch_snapshot = lambda owner, project: calls.append((owner, project)) or load("valid")
+        with mock.patch.dict(sys.modules, {"darkfactory.board": fake}):
+            code, out, _ = self.run_main("13", "--owner", "SomeOrg")
+        self.assertEqual((code, calls), (0, [("SomeOrg", 13)]))
 
     def test_python_dash_m_entry_point(self):
         proc = subprocess.run([sys.executable, "-m", "darkfactory.validate", "13", "--snapshot", self.snap("holiday-date")],
