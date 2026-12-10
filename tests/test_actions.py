@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "drive-board.yml"
 CALLER = ROOT / "templates" / "dark-factory-caller.yml"
 
-GOOD_ENV = {"DF_BOARD": "13", "DF_BOARD_OWNER": "GuicedEE", "DF_HAS_APP_ID": "true", "DF_HAS_APP_KEY": "true"}
+SHA = "0123456789abcdef0123456789abcdef01234567"
+GOOD_ENV = {"DF_BOARD": "13", "DF_BOARD_OWNER": "GuicedEE", "DF_DARKFACTORY_REF": SHA, "DF_HAS_APP_ID": "true", "DF_HAS_APP_KEY": "true"}
 ALL_TOOLS = {"git", "gh", "node", "npm", "codex", "bwrap"}
 # The whole toolchain a self-hosted runner needs; sudo only matters when bwrap has to be installed or the sysctl relaxed.
 TOOLCHAIN = {"git", "gh", "node", "npm", "codex", "bwrap", "sudo"}
@@ -101,6 +102,19 @@ class PreflightTests(unittest.TestCase):
     def test_bad_inputs_are_named(self):
         problems = preflight({**GOOD_ENV, "DF_BOARD": "thirteen", "DF_BOARD_OWNER": " "}, which_of(*ALL_TOOLS), "pre")
         self.assertEqual(names(problems), ["board", "board-owner"])
+
+    def test_an_empty_or_missing_darkfactory_ref_is_named(self):
+        for value in ("", "  ", None):
+            with self.subTest(value=value):
+                env = {k: v for k, v in GOOD_ENV.items() if k != "DF_DARKFACTORY_REF"}
+                if value is not None:
+                    env["DF_DARKFACTORY_REF"] = value
+                problems = preflight(env, which_of(*ALL_TOOLS), "pre")
+                self.assertEqual(names(problems), ["darkfactory-ref"])
+                self.assertEqual(problems[0].kind, "input")
+                self.assertIn("40-character commit SHA", problems[0].detail)
+        # the other stages do not look at it
+        self.assertEqual(preflight({"CODEX_API_KEY": "x"}, which_of(), "executor"), [])
 
     def test_tools_stage_names_codex_bwrap_and_files(self):
         env = {"DF_ROUTING_PATH": "/w/target/factory/routing.json", "DF_PLAN_PATH": "/w/target/factory/plan.json"}
@@ -272,12 +286,22 @@ class WorkflowInvariantTests(unittest.TestCase):
             self.assertNotRegex(text, r"(?i)secrets\.\w*(PAT|PERSONAL)\w*")
             self.assertNotIn("secrets: inherit", text)
 
-    def test_third_party_actions_are_pinned(self):
-        uses = re.findall(r"(?m)^\s+(?:-\s+)?uses:\s*(\S+)", self.text)
-        self.assertGreaterEqual(len(uses), 4)
-        for u in uses:
-            self.assertRegex(u, r"^[\w.-]+/[\w.-]+@v\d+\.\d+\.\d+$")
-        self.assertIn("actions/create-github-app-token@v3.4.0", uses)
+    def test_every_action_is_pinned_to_a_full_sha_with_its_tag_in_a_comment(self):
+        lines = re.findall(r"(?m)^\s+(?:-\s+)?uses:\s*(.+)$", self.text)
+        self.assertGreaterEqual(len(lines), 4)
+        for line in lines:
+            self.assertRegex(line, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
+        self.assertIn("actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0", lines)
+        self.assertEqual(actions.unpinned_uses(self.text), [])
+        self.assertEqual(actions.unpinned_uses(self.caller), [])
+
+    def test_the_darkfactory_ref_input_has_no_branch_default(self):
+        self.assertRegex(self.text, r'(?ms)^      darkfactory-ref:\n.*?default: ""$')
+        block = self.text.split("      darkfactory-ref:\n", 1)[1].split("      codex-version:", 1)[0]
+        self.assertEqual(re.findall(r"(?m)^        default: (.*)$", block), ['""'])
+        self.assertIn("DF_DARKFACTORY_REF: ${{ inputs.darkfactory-ref }}", actions._job_block(self.text, "drive"))
+        self.assertTrue(any("darkfactory-ref" in v for v in check_workflow(self.text.replace(
+            '        type: string\n        default: ""\n      codex-version:', "        type: string\n        default: master\n      codex-version:", 1))))
 
     def test_runner_is_chosen_by_a_hosted_job_and_the_drive_job_follows_it(self):
         choose = actions._job_block(self.text, "choose-runner")
@@ -342,7 +366,8 @@ class WorkflowInvariantTests(unittest.TestCase):
         self.assertTrue(check_workflow(self.text + "\n      - run: gh pr create --fill\n"))
         self.assertTrue(check_workflow(self.text.replace("on:\n  workflow_call:", "on:\n  pull_request:\n  workflow_call:", 1)))
         self.assertTrue(check_workflow(self.text + "\n      - run: codex exec --dangerously-bypass-approvals-and-sandbox\n"))
-        self.assertTrue(check_workflow(self.text.replace("@v3.4.0", "@main")))
+        self.assertTrue(any("@main" in v for v in check_workflow(self.text.replace(
+            "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0", "actions/create-github-app-token@main", 1))))
         self.assertTrue(any("choose-runner" in v for v in check_workflow(self.text.replace("needs: choose-runner", "needs: []"))))
         self.assertTrue(any("runs-on" in v for v in check_workflow(self.text.replace(
             "fromJSON(needs.choose-runner.outputs.runs-on)", "fromJSON(inputs.runner-labels)"))))
@@ -460,10 +485,89 @@ class DriveWorkflowTests(unittest.TestCase):
         self.assertTrue(any("actions: write" in v for v in check_workflow(self.text.replace(
             "      issues: write\n    concurrency:", "      issues: write\n      actions: write\n    concurrency:", 1))))
         self.assertTrue(any("CODEX_API_KEY" in v for v in check_workflow(self.text.replace(
-            "    steps:\n      - name: Check out DarkFactory\n        uses: actions/checkout@v7.0.1\n        with:\n          repository: ${{ inputs.darkfactory-repository }}\n          ref: ${{ inputs.darkfactory-ref }}\n          path: .darkfactory\n          persist-credentials: false\n\n      - name: Set up Python\n        uses: actions/setup-python@v7.1.0\n        with:\n          python-version: \"3.12\"\n\n      - name: Mint a token that can only dispatch",
-            "    steps:\n      - run: echo ${{ secrets.CODEX_API_KEY }}\n      - name: Check out DarkFactory\n        uses: actions/checkout@v7.0.1\n        with:\n          repository: ${{ inputs.darkfactory-repository }}\n          ref: ${{ inputs.darkfactory-ref }}\n          path: .darkfactory\n          persist-credentials: false\n\n      - name: Set up Python\n        uses: actions/setup-python@v7.1.0\n        with:\n          python-version: \"3.12\"\n\n      - name: Mint a token that can only dispatch", 1))))
+            "    steps:\n      - name: Check out DarkFactory\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          repository: ${{ inputs.darkfactory-repository }}\n          ref: ${{ inputs.darkfactory-ref }}\n          path: .darkfactory\n          persist-credentials: false\n\n      - name: Set up Python\n        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0\n        with:\n          python-version: \"3.12\"\n\n      - name: Mint a token that can only dispatch",
+            "    steps:\n      - run: echo ${{ secrets.CODEX_API_KEY }}\n      - name: Check out DarkFactory\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          repository: ${{ inputs.darkfactory-repository }}\n          ref: ${{ inputs.darkfactory-ref }}\n          path: .darkfactory\n          persist-credentials: false\n\n      - name: Set up Python\n        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0\n        with:\n          python-version: \"3.12\"\n\n      - name: Mint a token that can only dispatch", 1))))
         self.assertTrue(any("actions: write" in v for v in check_caller(self.caller.replace("  actions: write\n", "", 1))))
         self.assertTrue(any("generation" in v for v in check_caller(self.caller.replace("      generation:\n", "      gen:\n", 1))))
+
+
+class PinningCheckTests(unittest.TestCase):
+    """DarkFactory#17: every `uses:` is a full 40-character commit SHA."""
+    CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = WORKFLOW.read_text(encoding="utf-8")
+        cls.caller = CALLER.read_text(encoding="utf-8")
+
+    def swap(self, text, old, new):
+        out = text.replace(old, new, 1)
+        self.assertNotEqual(out, text)
+        return out
+
+    def test_unpinned_uses_cases(self):
+        cases = [("actions/checkout@v7.0.1", "tag"), ("actions/checkout@v4", "tag"), ("actions/checkout@master", "branch"),
+                 ("actions/checkout@main", "branch"), ("actions/checkout@3d3c42e", "short SHA"), ("actions/checkout", "no `@ref`"),
+                 (f"actions/checkout@{SHA.upper()}", "upper case")]
+        for use, kind in cases:
+            with self.subTest(use=use):
+                bad = actions.unpinned_uses(f"    steps:\n      - uses: {use}\n")
+                self.assertEqual(len(bad), 1)
+                self.assertIn(f"`uses: {use}`", bad[0])
+                self.assertIn(kind, bad[0])
+                self.assertIn("full 40-character commit SHA", bad[0])
+        for ok in (f"{self.CHECKOUT} # v7.0.1", f"{self.CHECKOUT}", "./.github/actions/local", "./local@v1",
+                   "docker://alpine:3.20", f"GuicedEE/DarkFactory/.github/workflows/drive-board.yml@{SHA}", f'"{self.CHECKOUT}"'):
+            with self.subTest(ok=ok):
+                self.assertEqual(actions.unpinned_uses(f"      - uses: {ok}\n"), [])
+                self.assertEqual(actions.unpinned_uses(f"    uses: {ok}\n"), [])
+
+    def test_every_unpinned_reference_is_listed_with_its_own_reason(self):
+        text = f"      - uses: {self.CHECKOUT}\n      - uses: a/b@v1\n      - uses: c/d@master\n      - uses: ./x\n"
+        bad = actions.unpinned_uses(text)
+        self.assertEqual(len(bad), 2)
+        self.assertIn("tag `v1`", bad[0])
+        self.assertIn("`master`", bad[1])
+
+    def test_check_workflow_rejects_a_tag_a_branch_and_a_short_sha(self):
+        for use, word in (("actions/checkout@v7.0.1", "tag"), ("actions/checkout@master", "branch"), ("actions/checkout@3d3c42e", "short SHA")):
+            with self.subTest(use=use):
+                bad = check_workflow(self.swap(self.text, self.CHECKOUT + " # v7.0.1", use))
+                self.assertTrue(any(f"`uses: {use}`" in v and word in v for v in bad), bad)
+        self.assertEqual(check_workflow(self.text), [])
+        # a local path is accepted
+        local = self.swap(self.text, self.CHECKOUT + " # v7.0.1", "./.github/actions/local")
+        self.assertEqual([v for v in check_workflow(local) if "uses:" in v], [])
+
+    def test_check_caller_rejects_a_tag_a_branch_and_a_short_sha(self):
+        for ref, word in (("v1", "tag"), ("master", "branch"), (SHA[:7], "short SHA")):
+            with self.subTest(ref=ref):
+                text = self.caller.replace(f"drive-board.yml@{self.caller_sha()}", f"drive-board.yml@{ref}", 1).replace(
+                    f"darkfactory-ref: {self.caller_sha()}", f"darkfactory-ref: {ref}", 1)
+                bad = check_caller(text)
+                self.assertTrue(any(f"drive-board.yml@{ref}`" in v and word in v for v in bad), bad)
+                # --allow-unpinned lifts the SHA requirement only
+                self.assertEqual(check_caller(text, allow_unpinned=True), [])
+        self.assertEqual(check_caller(self.caller), [])
+
+    def caller_sha(self):
+        return re.search(r"drive-board\.yml@([0-9a-f]{40})\n", self.caller.replace("\r\n", "\n")).group(1)
+
+    def test_caller_darkfactory_ref_must_be_given_and_match_the_uses_ref(self):
+        sha = self.caller_sha()
+        other = "b" * 40
+        mismatch = self.caller.replace(f"darkfactory-ref: {sha}", f"darkfactory-ref: {other}", 1)
+        self.assertTrue(any("differs" in v for v in check_caller(mismatch)))
+        missing = re.sub(r"(?m)^\s+darkfactory-ref:.*\r?\n", "", self.caller, count=1)
+        self.assertTrue(any("does not pass `darkfactory-ref:`" in v for v in check_caller(missing)))
+        self.assertTrue(any("differs" in v for v in check_caller(mismatch, allow_unpinned=True)))
+
+    def test_the_shipped_files_pass_through_the_command_line(self):
+        self.assertEqual(actions.main(["check", str(WORKFLOW)]), 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "w.yml"
+            bad.write_text(self.text.replace(self.CHECKOUT + " # v7.0.1", "actions/checkout@v7.0.1", 1), encoding="utf-8")
+            self.assertEqual(actions.main(["check", str(bad)]), 1)
 
 
 class QualificationWorkflowTests(unittest.TestCase):

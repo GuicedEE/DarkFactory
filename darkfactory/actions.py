@@ -101,6 +101,9 @@ def preflight(env: Mapping[str, str], which: Callable[[str], str | None] = shuti
             problems.append(Problem("input", "board", "the project number must be a positive integer"))
         if not (env.get("DF_BOARD_OWNER") or "").strip():
             problems.append(Problem("input", "board-owner", "the organisation or user that owns the board is empty"))
+        if not (env.get("DF_DARKFACTORY_REF") or "").strip():
+            problems.append(Problem("input", "darkfactory-ref", "empty: pass the full 40-character commit SHA of DarkFactory that the caller pins "
+                                                                 "this workflow at (there is no branch default, docs/actions.md#refreshing-the-pins)"))
         for secret, flag in APP_SECRETS.items():
             if not _truthy(env.get(flag)):
                 problems.append(Problem("secret", secret, "not set for this workflow; the GitHub App installation token cannot be minted without it"))
@@ -310,8 +313,42 @@ def secret_mapping(text: str) -> dict[str, tuple[str, str]]:
     return {m.group(1): (m.group(2), m.group(3)) for m in _MAPPING_LINE.finditer(text)}
 
 
-def _common(text: str, extra_secrets: tuple[str, ...] = (), extra_vars: tuple[str, ...] = ()) -> list[str]:
+FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
+_USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+)", re.M)
+
+
+def unpinned_uses(text: str) -> list[str]:
+    """One message per ``uses:`` reference that is not pinned to a full 40-character commit SHA (DarkFactory#17).
+
+    A tag (``@v4``), a branch (``@master``), a short SHA, a reference with no ``@`` and an upper-case SHA all fail: only
+    a tag or branch that someone can move is mutable, and a short SHA can be made ambiguous. Exempt, with the reason: a
+    local ``./`` path (it is part of the repository at the commit that is running, so it cannot move independently of
+    it) and a ``docker://`` reference (an image reference, not a repository ref; this check has no commit to compare)."""
     bad: list[str] = []
+    for m in _USES.finditer(text):
+        use = m.group(1).strip("'\"")
+        if use.startswith("./") or use.startswith("docker://"):
+            continue
+        _name, at, ref = use.partition("@")
+        if not at or not ref:
+            kind = "has no `@ref`"
+        elif FULL_SHA.match(ref):
+            continue
+        elif re.fullmatch(r"[0-9a-fA-F]{40}", ref):
+            kind = f"is pinned to the SHA `{ref}` in upper case (use the lower-case form `git rev-parse` prints)"
+        elif re.fullmatch(r"[0-9a-fA-F]{7,39}", ref):
+            kind = f"is pinned to the short SHA `{ref}`"
+        elif re.fullmatch(r"v?\d+(\.\d+)*[\w.+-]*", ref):
+            kind = f"is pinned to the tag `{ref}`"
+        else:
+            kind = f"is pinned to the branch or tag `{ref}`"
+        bad.append(f"`uses: {use}` {kind}, not a full 40-character commit SHA (pin the SHA and keep the tag in a trailing "
+                   "comment, docs/actions.md#refreshing-the-pins; local `./` paths and `docker://` references are exempt)")
+    return bad
+
+
+def _common(text: str, extra_secrets: tuple[str, ...] = (), extra_vars: tuple[str, ...] = (), allow_unpinned: bool = False) -> list[str]:
+    bad: list[str] = [] if allow_unpinned else unpinned_uses(text)
     for forbidden in FORBIDDEN_STRINGS:
         if forbidden in text:
             bad.append(f"contains forbidden string {forbidden!r}")
@@ -415,18 +452,19 @@ def check_workflow(text: str) -> list[str]:
     for line in head.splitlines():
         if EXECUTOR_SECRET in line and not re.match(rf"^\s{{6}}{EXECUTOR_SECRET}:\s*$", line):
             bad.append(f"{EXECUTOR_SECRET} is used outside the workflow_call declaration and the executor step: {line.strip()}")
-    for s in steps:
-        for use in re.findall(r"^\s+(?:-\s+)?uses:\s*(\S+)", s, re.M):
-            if not use.startswith("./") and not re.search(r"@(v?\d+(\.\d+)*|[0-9a-f]{40})$", use):
-                bad.append(f"action {use} is not pinned to a version tag or a commit")
+    default = re.search(r"^      darkfactory-ref:\s*\n(?:        .*\n)*?        default:\s*(.*?)\s*$", text, re.M)
+    if not default or default.group(1) not in ('""', "''"):
+        bad.append("the `darkfactory-ref` input must default to an empty string (no branch default; preflight names the empty value)")
     return bad
 
 
-def check_caller(text: str) -> list[str]:
+def check_caller(text: str, allow_unpinned: bool = False) -> list[str]:
     """Violations of the caller template's invariants. A caller may map the three workflow inputs to differently named
-    repository secrets or variables (``secret_mapping``); exactly those mapped names are allowed, nothing else."""
+    repository secrets or variables (``secret_mapping``); exactly those mapped names are allowed, nothing else. Every ``uses:`` must be
+    a full commit SHA and the ``darkfactory-ref`` input must be the same ref as the reusable workflow's (DarkFactory#17);
+    ``allow_unpinned`` (``adopt init --allow-unpinned``) lifts the SHA requirement only, never the match."""
     mapped = secret_mapping(text)
-    bad = _common(text, tuple(n for k, n in mapped.values() if k == "secrets"), tuple(n for k, n in mapped.values() if k == "vars"))
+    bad = _common(text, tuple(n for k, n in mapped.values() if k == "secrets"), tuple(n for k, n in mapped.values() if k == "vars"), allow_unpinned)
     for needed in ("issues:", "schedule:", "workflow_dispatch:"):
         if not re.search(rf"^\s*{needed}", text, re.M):
             bad.append(f"has no `{needed}` trigger")
@@ -437,6 +475,13 @@ def check_caller(text: str) -> list[str]:
         bad.append("has no cron schedule")
     if not re.search(r"uses:\s*\S*drive-board\.yml@\S+", text):
         bad.append("does not call drive-board.yml at a ref")
+    else:
+        called = re.search(r"uses:\s*\S*drive-board\.yml@([^\s#]+)", text).group(1)
+        given = re.search(r"^\s+darkfactory-ref:\s*['\"]?([^\s#'\"]+)", text, re.M)
+        if not given:
+            bad.append("does not pass `darkfactory-ref:` (the reusable workflow has no default; it must be the same SHA as the `uses:` ref)")
+        elif given.group(1) != called:
+            bad.append(f"`darkfactory-ref: {given.group(1)}` differs from the reusable workflow ref `{called}`; they must be the same")
     if re.search(r"^\s*concurrency:", text, re.M):
         bad.append("sets its own `concurrency:` (the reusable workflow owns the one group per board; a second group of the "
                    "same name deadlocks)")

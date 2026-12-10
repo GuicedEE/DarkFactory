@@ -33,7 +33,7 @@ Each run prints the queue (`python -m darkfactory.queue`, read-only) and then **
 | `generation` | `1` | Position of the run in a chain of self-dispatched runs. A successor is dispatched with the previous value plus one. |
 | `max-generation` | `20` | A run of this generation dispatches no successor. |
 | `tracking-issue` | empty | Issue number in the calling repository. It receives the Blocked comment, the [board status comment](#the-board-status-comment) when a run ends, and its label `factory-paused` pauses the board. Empty: the step summary only, and no label pause. |
-| `darkfactory-repository`, `darkfactory-ref` | `GuicedEE/DarkFactory`, `master` | Where the `darkfactory` package comes from. Pin a commit SHA in production. |
+| `darkfactory-repository`, `darkfactory-ref` | `GuicedEE/DarkFactory`, none | Where the `darkfactory` package comes from. `darkfactory-ref` is required: the full commit SHA the caller pins the workflow at; empty stops the run at preflight ([Refreshing the pins](#refreshing-the-pins)). |
 | `codex-version` | `latest` | npm version of `@openai/codex`. |
 | `relax-userns-restriction` | `false` | Maintainer decision, see [the sandbox](#does-the-codex-sandbox-run-on-a-github-hosted-runner). |
 | `timeout-minutes` | `55` | Job timeout. An App installation token lasts one hour, which is why the default is short; see [the time budget](#the-time-budget-and-the-token). |
@@ -54,7 +54,33 @@ The caller passes each secret by name (`secrets:`), never `secrets: inherit`. To
 
 **Ruleset bypass.** The App must be on the bypass list of the default-branch ruleset of each repository, so its direct push is allowed where the ruleset otherwise requires a pull request. That is a ruleset change and is the maintainer's, and a deliberate exception to the suite's advice to keep the App out of bypass lists; the exact steps and the revert are in [adopt.md](adopt.md#23-protected-let-the-app-push-to-the-default-branch-the-ruleset-bypass), and `python -m darkfactory adopt check` reads the result back. Where a repository has no such ruleset nothing is needed. To undo, remove the App from the bypass list.
 
-**Pinning.** The workflow uses `actions/create-github-app-token@v3.4.0`, `actions/checkout@v7.0.1`, `actions/setup-python@v7.1.0` and `actions/setup-node@v7.2.0` by version tag. An adopting repository should pin them to commit SHAs (the `create-github-app-token` v3.4.0 tag is `f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc`, looked up on 2026-12-10) and pin `darkfactory-ref` to a commit. `app-id` is a deprecated input of that action in v3 (it prefers `client-id`); it still works, and the secret is named `DARK_FACTORY_APP_ID` as the issue asks.
+**Pinning** ([DarkFactory#17](https://github.com/GuicedEE/DarkFactory/issues/17)). Every `uses:` in `drive-board.yml`, `sandbox-qualification.yml` and the caller template is a full 40-character commit SHA, with the tag in a trailing comment, so an organisation that requires SHA pinning can run the factory; the table and the procedure to refresh them are in [Refreshing the pins](#refreshing-the-pins). `darkfactory.actions check` fails any other `uses:`. `app-id` is a deprecated input of `create-github-app-token` in v3 (it prefers `client-id`); it still works, and the secret is named `DARK_FACTORY_APP_ID` as the issue asks.
+
+## Refreshing the pins
+
+Every `uses:` is a full 40-character commit SHA with the tag it was resolved from as a trailing comment (`uses: actions/checkout@<sha> # v7.0.1`). `python -m darkfactory.actions check FILE` and `check FILE --caller` fail a `uses:` that is a tag (`@v4`), a branch (`@master`), a short SHA or has no `@ref`. Exempt, with the reason: a local `./` path (it is part of the commit that is running) and a `docker://` reference (an image, not a repository ref). Resolved on 2026-12-10 with the public GitHub API (read-only):
+
+| Action | Tag | Commit SHA |
+| --- | --- | --- |
+| `actions/checkout` | `v7.0.1` | `3d3c42e5aac5ba805825da76410c181273ba90b1` |
+| `actions/setup-python` | `v7.1.0` | `6d4fd22b20465ccc0f7354476588e8df7c9ca0e0` |
+| `actions/setup-node` | `v7.2.0` | `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` |
+| `actions/create-github-app-token` | `v3.4.0` | `f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc` |
+
+To move a pin, resolve the new tag, check the SHA exists, edit every `uses:` of that action in `.github/workflows/*.yml` and update the table:
+
+```sh
+# 1. the object the tag points at (a lightweight tag is a commit; an annotated tag is a tag object)
+gh api repos/actions/checkout/git/ref/tags/v7.0.1 --jq '.object.type + " " + .object.sha'
+# 2. only when the type above is "tag": dereference it to the commit
+gh api repos/actions/checkout/git/tags/<sha-from-step-1> --jq '.object.type + " " + .object.sha'
+# 3. confirm the commit exists and print its full SHA (this is the value to pin)
+gh api repos/actions/checkout/commits/<commit-sha> --jq .sha
+```
+
+Then run `python -m darkfactory.actions check .github/workflows/drive-board.yml`. Never pin a SHA that step 3 did not confirm.
+
+**The DarkFactory ref.** The caller names one DarkFactory commit twice: in `uses: GuicedEE/DarkFactory/.github/workflows/drive-board.yml@<sha>` and in the `darkfactory-ref:` input (the checkout of the `darkfactory` package). `check --caller` fails when either is not a full SHA or when they differ. The input has **no default**: an empty `darkfactory-ref` stops the run at the first preflight with the named problem `input darkfactory-ref` (reported as a Blocked comment when a tracking issue is set), rather than silently running whatever `master` is. The template is pinned at a commit whose `drive-board.yml` already pins its actions; to move it, set both lines to the new SHA (`git rev-parse <commit>`, then confirm with `gh api repos/GuicedEE/DarkFactory/commits/<sha> --jq .sha`), or re-run `python -m darkfactory adopt init ... --darkfactory-ref <sha> --force`. `adopt init` writes only a full SHA; `--allow-unpinned` accepts a branch or tag with a warning, for a repository whose organisation does not require pinning.
 
 ## Keeping the board moving
 
@@ -221,7 +247,7 @@ Remaining uncertainty: the self-test is a proxy. Codex's own bubblewrap invocati
 | Unit tests: preflight names missing tools (one case per tool of the toolchain) and secrets, Blocked comment, report once, self-test records the exact failure | local, `python -m unittest discover -s tests -t .` |
 | Unit tests of the runner decision against a fake API: self-hosted when an online runner matches, hosted when none does, each forced mode, lookup failure and `assume-online`, paging, subset label matching, busy runners, one-scope failure, token never printed | local |
 | The run marker, the events and the ledger carry the runner kind, labels, OS and architecture; older events still read | local |
-| Invariants parsed from the workflow text and, when PyYAML is installed, from the parsed YAML: no `pull_request` trigger and no `gh pr create`, no bypass string, one concurrency group keyed by the board with `cancel-in-progress: false`, `CODEX_API_KEY` only in the `executor` step's env, permissions declared, actions pinned, only named secrets | local |
+| Invariants parsed from the workflow text and, when PyYAML is installed, from the parsed YAML: no `pull_request` trigger and no `gh pr create`, no bypass string, one concurrency group keyed by the board with `cancel-in-progress: false`, `CODEX_API_KEY` only in the `executor` step's env, permissions declared, every `uses:` a full commit SHA (a tag, a branch or a short SHA fails), `darkfactory-ref` empty by default, only named secrets | local |
 | `tests/test_drive.py`: a chain of blocked issues worked in blocker order to `complete` with a status comment; a `time-budget` run that dispatches (decides) a successor which continues without repeating finished work; the pause label and variable, the pause read before every start, resume; a decision-blocked issue left Blocked while the run continues; the failure budget; no successor after `complete`, `waiting`, `paused` or `failure-budget`; the generation cap; one status comment per run id; a completed board that posts one completion comment and repeats nothing | local, fixture board, `MemoryOps`, injected clock: no network |
 | The `successor` job and the caller template: minimal permissions, `needs`/`if`, no concurrency group, no Codex key, the inputs a successor needs | local, text and YAML invariants |
 | `actionlint` | **not run**: the tool was not installed and nothing was downloaded |

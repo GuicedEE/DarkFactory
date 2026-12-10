@@ -1,5 +1,7 @@
 # Copy this file to .github/workflows/dark-factory.yml in the repository that hosts the routing policy (docs/actions.md).
-# Replace BOARD and, in production, pin the reusable workflow to a commit SHA instead of master.
+# Replace BOARD. The reusable workflow and the darkfactory-ref input are pinned to one full 40-character DarkFactory commit SHA
+# (organisations that require SHA pinning refuse a branch or a tag). `adopt init` fills in the SHA given by --darkfactory-ref;
+# to move the pin, see docs/actions.md#refreshing-the-pins and change both lines together.
 name: Dark Factory
 
 on:
@@ -38,10 +40,11 @@ jobs:
     if: github.event_name != 'issues' || contains(github.event.issue.labels.*.name, 'dark-factory')
     # The reusable workflow holds the single concurrency group for the board. Do not add a `concurrency:` here: a caller
     # and a called workflow that share a group name deadlock.
-    uses: GuicedEE/DarkFactory/.github/workflows/drive-board.yml@master
+    uses: GuicedEE/DarkFactory/.github/workflows/drive-board.yml@20682c7e896bbd94cf7bc52dfac703d83c299bc5
     with:
       board: 13
       board-owner: GuicedEE
+      darkfactory-ref: 20682c7e896bbd94cf7bc52dfac703d83c299bc5
       routing-policy: factory/routing.json
       plan: factory/plan.json
       # A scheduled run and an issue event are real runs; only a manual dispatch can be a dry run.

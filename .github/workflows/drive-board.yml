@@ -79,9 +79,9 @@ on:
         type: string
         default: GuicedEE/DarkFactory
       darkfactory-ref:
-        description: Pinned ref (tag or commit SHA) of the darkfactory package. Pin a commit SHA in production.
+        description: Required. The full 40-character commit SHA of the darkfactory package to check out (the same SHA the caller pins this workflow at). There is no default; an empty value stops the run at preflight with a named problem.
         type: string
-        default: master
+        default: ""
       codex-version:
         description: npm version or tag of @openai/codex to install.
         type: string
@@ -125,7 +125,7 @@ jobs:
       DF_HAS_APP: ${{ secrets.DARK_FACTORY_APP_ID != '' && secrets.DARK_FACTORY_APP_PRIVATE_KEY != '' }}
     steps:
       - name: Check out DarkFactory
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.darkfactory-repository }}
           ref: ${{ inputs.darkfactory-ref }}
@@ -133,7 +133,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -143,7 +143,7 @@ jobs:
         # token cannot be minted; the step is allowed to fail and the decision degrades (docs/actions.md).
         if: inputs.runner-mode != 'hosted' && env.DF_HAS_APP == 'true'
         continue-on-error: true
-        uses: actions/create-github-app-token@v3.4.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.DARK_FACTORY_APP_ID }}
           private-key: ${{ secrets.DARK_FACTORY_APP_PRIVATE_KEY }}
@@ -182,6 +182,7 @@ jobs:
     env:
       DF_BOARD: ${{ inputs.board }}
       DF_BOARD_OWNER: ${{ inputs.board-owner }}
+      DF_DARKFACTORY_REF: ${{ inputs.darkfactory-ref }}
       DF_DRY_RUN: ${{ inputs.dry-run }}
       DF_TRACKING_ISSUE: ${{ inputs.tracking-issue }}
       DF_REPOSITORY: ${{ github.repository }}
@@ -202,7 +203,7 @@ jobs:
       DF_PAUSED_VAR: ${{ vars.DARK_FACTORY_PAUSED }}
     steps:
       - name: Check out DarkFactory
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.darkfactory-repository }}
           ref: ${{ inputs.darkfactory-ref }}
@@ -210,12 +211,12 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Set up Node
-        uses: actions/setup-node@v7.2.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
@@ -233,8 +234,8 @@ jobs:
       - name: Mint the GitHub App installation token
         id: app
         if: env.DF_BLOCKED != 'true'
-        # Pin to a commit SHA in an adopting repository (docs/actions.md): v3.4.0 is f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc.
-        uses: actions/create-github-app-token@v3.4.0
+        # Pinned to a full commit SHA; the tag is the trailing comment. To refresh the pin see docs/actions.md.
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.DARK_FACTORY_APP_ID }}
           private-key: ${{ secrets.DARK_FACTORY_APP_PRIVATE_KEY }}
@@ -262,7 +263,7 @@ jobs:
 
       - name: Check out the calling repository
         if: env.DF_BLOCKED != 'true'
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: target
           token: ${{ steps.app.outputs.token }}
@@ -377,7 +378,7 @@ jobs:
       DF_HAS_APP: ${{ secrets.DARK_FACTORY_APP_ID != '' && secrets.DARK_FACTORY_APP_PRIVATE_KEY != '' }}
     steps:
       - name: Check out DarkFactory
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.darkfactory-repository }}
           ref: ${{ inputs.darkfactory-ref }}
@@ -385,7 +386,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -393,7 +394,7 @@ jobs:
         id: dispatcher
         if: env.DF_HAS_APP == 'true'
         continue-on-error: true
-        uses: actions/create-github-app-token@v3.4.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.DARK_FACTORY_APP_ID }}
           private-key: ${{ secrets.DARK_FACTORY_APP_PRIVATE_KEY }}

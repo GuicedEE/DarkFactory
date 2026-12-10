@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -77,6 +78,48 @@ class InitTests(unittest.TestCase):
         self.assertEqual(actions.check_caller(text), [])
         self.assertNotIn("board: 13", text)
         self.assertNotIn("# tracking-issue", text)
+
+    def test_init_writes_only_sha_pinned_references_by_default(self):
+        code, out = self.run_init("--board", "7")
+        self.assertEqual(code, 0)
+        text = (self.root / ".github/workflows/dark-factory.yml").read_text(encoding="utf-8")
+        template = (ROOT / "templates/dark-factory-caller.yml").read_text(encoding="utf-8")
+        sha = re.search(r"drive-board\.yml@([0-9a-f]{40})\n", template.replace("\r\n", "\n")).group(1)
+        self.assertEqual(adopt.default_darkfactory_ref(), sha)
+        self.assertEqual(re.findall(r"(?m)^\s*uses:\s*(\S+)", text), [f"GuicedEE/DarkFactory/.github/workflows/drive-board.yml@{sha}"])
+        self.assertEqual(re.findall(r"(?m)^\s*darkfactory-ref:\s*(\S+)", text), [sha])
+        self.assertEqual(actions.unpinned_uses(text), [])
+        self.assertNotRegex(text, r"@(master|main)\b")
+        self.assertNotIn("not a full commit SHA", out)
+
+    def test_init_refuses_a_branch_a_tag_or_a_short_sha_without_allow_unpinned(self):
+        for ref in ("master", "main", "v1.2.3", "0123456", "0123456789abcdef0123456789abcdef0123456", "A" * 40, "a" * 41):
+            with self.subTest(ref=ref), contextlib.redirect_stderr(io.StringIO()) as err:
+                code, _ = self.run_init("--board", "1", "--darkfactory-ref", ref)
+                self.assertEqual(code, 2)
+                self.assertIn("full 40-character commit SHA", err.getvalue())
+                self.assertIn("--allow-unpinned", err.getvalue())
+                self.assertEqual(tree(self.root), {})
+
+    def test_allow_unpinned_accepts_a_branch_and_warns_and_the_checker_still_flags_it(self):
+        code, out = self.run_init("--board", "1", "--darkfactory-ref", "master", "--allow-unpinned")
+        self.assertEqual(code, 0)
+        self.assertIn("warning: --allow-unpinned: the reusable workflow is at 'master'", out)
+        text = (self.root / ".github/workflows/dark-factory.yml").read_text(encoding="utf-8")
+        self.assertIn("drive-board.yml@master\n", text)
+        self.assertIn("      darkfactory-ref: master\n", text)
+        self.assertEqual(actions.check_caller(text, allow_unpinned=True), [])
+        self.assertTrue(any("`uses: GuicedEE/DarkFactory/.github/workflows/drive-board.yml@master`" in v for v in actions.check_caller(text)))
+        # a full SHA with --allow-unpinned stays quiet
+        with tempfile.TemporaryDirectory() as other:
+            _, out2 = self.run_init("--board", "1", "--darkfactory-ref", "b" * 40, "--allow-unpinned", target=other)
+        self.assertNotIn("--allow-unpinned:", out2)
+
+    def test_render_caller_refuses_an_unpinned_ref_without_the_option(self):
+        template = (ROOT / "templates/dark-factory-caller.yml").read_text(encoding="utf-8")
+        with self.assertRaises(adopt.AdoptError):
+            adopt.render_caller(template, InitOptions(board=1, darkfactory_ref="v1"))
+        self.assertIn("drive-board.yml@v1\n", adopt.render_caller(template, InitOptions(board=1, darkfactory_ref="v1", allow_unpinned=True)))
 
     def test_default_secret_names_and_mapping_of_the_two_conventions(self):
         self.run_init("--board", "1")
@@ -230,8 +273,9 @@ class InitTests(unittest.TestCase):
 
     def test_warnings_name_what_is_not_set(self):
         code, out = self.run_init()
-        for needle in ("--board is not set", "--board-owner is not set", "pinned to the branch 'master'", "--tracking-issue is not set"):
+        for needle in ("--board is not set", "--board-owner is not set", "--tracking-issue is not set"):
             self.assertIn(needle, out)
+        self.assertNotIn("--allow-unpinned", out)      # the default is the template's full SHA: nothing to warn about
         self.assertIn("      board: 0\n", (self.root / ".github/workflows/dark-factory.yml").read_text(encoding="utf-8"))
 
     def test_board_owner_defaults_to_the_owner_of_repo(self):
@@ -402,7 +446,7 @@ class CheckerTests(unittest.TestCase):
     SHA = "0123456789abcdef0123456789abcdef01234567"
 
     def pinning(self, caller_ref, inner, required=True):
-        caller = caller_text(darkfactory_ref=caller_ref)
+        caller = caller_text(darkfactory_ref=caller_ref, allow_unpinned=True)
         routes = {f"/repos/{REPO}/actions/permissions": {"enabled": True, "allowed_actions": "all", "sha_pinning_required": required},
                   f"/repos/{REPO}/contents/.github/workflows/dark-factory.yml": {"type": "file", "content": b64(caller)}}
         if inner is not None:

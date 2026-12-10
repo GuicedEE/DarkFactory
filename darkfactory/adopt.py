@@ -18,7 +18,7 @@ Two commands, both in docs/adopt.md:
 Nothing here installs the App, creates a secret or variable or changes a ruleset: those are protected maintainer actions
 (docs/adopt.md lists the exact steps and their reverts). Python 3.11+, standard library only.
 
-    python -m darkfactory adopt init TARGET_DIR [--board N] [--board-owner O] [--tracking-issue N] [--darkfactory-ref REF]
+    python -m darkfactory adopt init TARGET_DIR [--board N] [--board-owner O] [--tracking-issue N] [--darkfactory-ref SHA [--allow-unpinned]]
                                      [--secret-convention guiced-agent] [--secret-map NAME=secrets.X|vars.X] [--force] [--dry-run]
     python -m darkfactory adopt check OWNER/REPO | DIR [--repo OWNER/REPO] [--json]
 """
@@ -68,6 +68,9 @@ _REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")
 _NOT_GENERIC_RULES = {"implementer-bom", "scenario-author-infrastructure"}
 
 
+_FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
+
+
 class AdoptError(Exception):
     """A bad argument or an unusable DarkFactory checkout (exit 2)."""
 
@@ -79,6 +82,15 @@ def repo_root() -> Path:
         raise AdoptError("templates/dark-factory-caller.yml was not found next to the darkfactory package: run this from a "
                          "DarkFactory checkout (`python -m darkfactory ...`, or `pip install -e .` there)")
     return root
+
+
+def default_darkfactory_ref() -> str:
+    """The full commit SHA the shipped caller template is pinned at: what init writes when --darkfactory-ref is not given."""
+    text = (repo_root() / "templates" / "dark-factory-caller.yml").read_text(encoding="utf-8")
+    m = re.search(r"^    uses: \S+/\.github/workflows/drive-board\.yml@([0-9a-f]{40})\s*$", text, re.M)
+    if not m:
+        raise AdoptError("templates/dark-factory-caller.yml is not pinned to a full commit SHA; pass --darkfactory-ref <SHA>")
+    return m.group(1)
 
 
 # -- secret mapping -------------------------------------------------------------------------------------------------------
@@ -110,11 +122,12 @@ class InitOptions:
     board: int | None = None
     board_owner: str | None = None
     tracking_issue: int | None = None
-    darkfactory_ref: str = "master"
+    darkfactory_ref: str = field(default_factory=default_darkfactory_ref)
     darkfactory_repo: str = DEFAULT_DARKFACTORY_REPO
     repo: str | None = None                       # owner/repo of the target, only for wording and the default owner
     runner_labels: tuple[str, ...] = ()
     secrets: dict[str, tuple[str, str]] = field(default_factory=lambda: dict(CONVENTIONS["dark-factory"]))
+    allow_unpinned: bool = False                  # --allow-unpinned: accept a branch or tag instead of a full commit SHA
 
     @property
     def owner(self) -> str | None:
@@ -126,8 +139,9 @@ class InitOptions:
             out.append("--board is not set: the caller says `board: 0`, which the drive refuses. Set the project number.")
         if not self.owner:
             out.append(f"--board-owner is not set: the caller keeps the template's owner GuicedEE. Set it if the board is elsewhere.")
-        if self.darkfactory_ref in ("master", "main"):
-            out.append(f"the reusable workflow is pinned to the branch {self.darkfactory_ref!r}: pin --darkfactory-ref to a commit SHA in production.")
+        if not _FULL_SHA.match(self.darkfactory_ref):
+            out.append(f"--allow-unpinned: the reusable workflow is at {self.darkfactory_ref!r}, not a full commit SHA; an organisation that "
+                       "requires SHA pinning will refuse it (`adopt check` reports it).")
         if self.tracking_issue is None:
             out.append("--tracking-issue is not set: Blocked reports and the board status go to the step summary only, and the "
                        "`factory-paused` label pause is off (the DARK_FACTORY_PAUSED variable still works).")
@@ -143,16 +157,21 @@ def _sub_once(pattern: str, repl: str, text: str, what: str) -> str:
 
 def render_caller(template: str, o: InitOptions) -> str:
     """The caller workflow: the template with the board, owner, pinned ref, tracking issue, runner labels and secret mapping."""
+    if not _FULL_SHA.match(o.darkfactory_ref) and not o.allow_unpinned:
+        raise AdoptError(f"--darkfactory-ref {o.darkfactory_ref!r} is not a full 40-character commit SHA: init writes only SHA-pinned "
+                         "references. Pass the SHA, or --allow-unpinned to accept a branch or tag (organisations that require SHA pinning refuse it)")
     text = template.replace("\r\n", "\n")
     header = ["# Written by `python -m darkfactory adopt init` (https://github.com/GuicedEE/DarkFactory, docs/adopt.md).",
-              "# Edit freely: a re-run leaves an edited file alone unless --force. Pin the reusable workflow to a commit SHA in production."]
+              "# Edit freely: a re-run leaves an edited file alone unless --force. `uses:` and `darkfactory-ref:` are one DarkFactory commit SHA;",
+              "# to move it, see docs/actions.md#refreshing-the-pins in DarkFactory and change both together."]
     text = _sub_once(r"\A(?:#[^\n]*\n)+", "\n".join(header) + "\n", text, "the leading comment block")
     text = _sub_once(r"^      board: 13$", f"      board: {o.board if o.board is not None else 0}", text, "`board:`")
     text = _sub_once(r"^      board-owner: GuicedEE$",
-                     f"      board-owner: {o.owner or 'GuicedEE'}\n      darkfactory-ref: {o.darkfactory_ref}"
+                     f"      board-owner: {o.owner or 'GuicedEE'}"
                      + (f"\n      darkfactory-repository: {o.darkfactory_repo}" if o.darkfactory_repo != DEFAULT_DARKFACTORY_REPO else ""),
                      text, "`board-owner:`")
-    text = _sub_once(r"^(    uses: )GuicedEE/DarkFactory/(\.github/workflows/drive-board\.yml)@master$",
+    text = _sub_once(r"^      darkfactory-ref: [0-9a-f]{40}$", f"      darkfactory-ref: {o.darkfactory_ref}", text, "`darkfactory-ref:`")
+    text = _sub_once(r"^    uses: GuicedEE/DarkFactory/\.github/workflows/drive-board\.yml@[0-9a-f]{40}$",
                      f"    uses: {o.darkfactory_repo}/.github/workflows/drive-board.yml@{o.darkfactory_ref}", text, "`uses:`")
     if o.runner_labels:
         text = _sub_once(r"^      runner-labels: '\[\]'$", "      runner-labels: '" + json.dumps(list(o.runner_labels)) + "'", text, "`runner-labels:`")
@@ -162,7 +181,7 @@ def render_caller(template: str, o: InitOptions) -> str:
                          "factory-paused on it pauses the board", text, "the tracking-issue line")
     lines = "\n".join(f"      {n}: ${{{{ {o.secrets[n][0]}.{o.secrets[n][1]} }}}}" for n in WORKFLOW_SECRETS)
     text = _sub_once(r"^      DARK_FACTORY_APP_ID: .*\n      DARK_FACTORY_APP_PRIVATE_KEY: .*\n      CODEX_API_KEY: .*$", lines, text, "the secrets block")
-    bad = actions.check_caller(text)
+    bad = actions.check_caller(text, allow_unpinned=o.allow_unpinned)
     if bad:
         raise AdoptError("the generated caller workflow breaks its own invariants: " + "; ".join(bad))
     return text
@@ -580,18 +599,15 @@ def _check_actions_enabled(ctx: _Context) -> Check:
     return Check("actions-enabled", PASS, f"Actions is enabled (allowed actions: {allowed})", note=note)
 
 
-_FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
-
-
 def _unpinned_uses(workflow_text: str) -> list[str]:
-    """External ``uses:`` references that are not pinned to a full-length commit SHA."""
+    """External ``uses:`` references that are not pinned to a full-length commit SHA (same rule as ``actions.unpinned_uses``)."""
     out = []
     for m in re.finditer(r"^\s*(?:-\s+)?uses:\s*([^\s#]+)", workflow_text, re.M):
         ref = m.group(1).strip("'\"")
         if ref.startswith("./") or ref.startswith("docker://"):
             continue
         name, _, version = ref.partition("@")
-        if not _FULL_SHA.match(version):
+        if not actions.FULL_SHA.match(version):
             out.append(ref)
     return out
 
@@ -609,10 +625,10 @@ def _check_sha_pinning(ctx: _Context, caller_text: str | None) -> Check:
                      note="" if org is not None else "the organisation policy could not be read; a repository with Actions disabled reports false even when the organisation requires pinning")
     where = "the organisation" if org and org.get("sha_pinning_required") is True and perm.get("sha_pinning_required") is not True else "this repository"
     m = re.search(r"uses:\s*(\S*)/\.github/workflows/drive-board\.yml@(\S+)", caller_text or "")
-    df_repo, ref = (m.group(1), m.group(2)) if m else (DEFAULT_DARKFACTORY_REPO, "master")
+    df_repo, ref = (m.group(1), m.group(2)) if m else (DEFAULT_DARKFACTORY_REPO, default_darkfactory_ref())
     problems = []
     if not m:
-        problems.append("there is no caller yet (init pins `master` unless --darkfactory-ref is a full commit SHA)")
+        problems.append("there is no caller yet (run `adopt init`, which pins a full commit SHA)")
     elif not _FULL_SHA.match(ref):
         problems.append(f"the caller pins the reusable workflow to `{ref}`, not a full commit SHA")
     r = ctx.client.get(f"/repos/{df_repo}/contents/.github/workflows/drive-board.yml?ref={ref}")
@@ -625,7 +641,7 @@ def _check_sha_pinning(ctx: _Context, caller_text: str | None) -> Check:
     if inner:
         problems.append(f"the reusable workflow at `{ref}` uses actions that are not pinned: {', '.join(sorted(set(inner)))}")
     fix = (f"protected maintainer decision: either re-run init with --darkfactory-ref <a full 40-character DarkFactory commit SHA> whose "
-           f"drive-board.yml pins every action to a SHA (DarkFactory currently pins them by version tag: docs/actions.md#what-the-maintainer-must-create), "
+           f"drive-board.yml pins every action to a SHA (drive-board.yml pins them since DarkFactory#17: docs/actions.md#refreshing-the-pins), "
            f"or switch off 'Require actions to be pinned to a full-length commit SHA' at https://github.com/{ctx.repo}/settings/actions "
            f"(organisation policy: https://github.com/organizations/{ctx.owner}/settings/actions). Revert: switch it back on")
     if problems:
@@ -951,7 +967,10 @@ def _build_parser() -> argparse.ArgumentParser:
     i.add_argument("--board", type=int, help="project number of the board")
     i.add_argument("--board-owner", help="organisation or user that owns the board (default: the owner of --repo)")
     i.add_argument("--tracking-issue", type=int, help="issue number in the target repository that receives the board status and Blocked comments")
-    i.add_argument("--darkfactory-ref", default="master", help="branch, tag or commit SHA of the reusable workflow (pin a SHA in production)")
+    i.add_argument("--darkfactory-ref", default=None, help="full 40-character commit SHA of DarkFactory to pin the reusable workflow at "
+                   "(default: the SHA the shipped caller template is pinned at)")
+    i.add_argument("--allow-unpinned", action="store_true",
+                   help="accept a branch or tag for --darkfactory-ref; organisations that require SHA pinning refuse such a caller")
     i.add_argument("--darkfactory-repo", default=DEFAULT_DARKFACTORY_REPO)
     i.add_argument("--repo", help="OWNER/REPO of the target, used for wording and the default board owner")
     i.add_argument("--runner-labels", help="preferred self-hosted labels, comma separated; default none (GitHub-hosted only)")
@@ -977,8 +996,12 @@ def _build_parser() -> argparse.ArgumentParser:
 def _init_command(args, out: Callable[[str], None]) -> int:
     if args.repo and not _REPO.match(args.repo):
         raise AdoptError(f"--repo {args.repo!r} is not OWNER/REPO")
-    if args.darkfactory_ref and not _REF.match(args.darkfactory_ref):
-        raise AdoptError(f"--darkfactory-ref {args.darkfactory_ref!r} is not a plain branch, tag or commit name")
+    ref = args.darkfactory_ref if args.darkfactory_ref is not None else default_darkfactory_ref()
+    if not _REF.match(ref):
+        raise AdoptError(f"--darkfactory-ref {ref!r} is not a plain branch, tag or commit name")
+    if not _FULL_SHA.match(ref) and not args.allow_unpinned:
+        raise AdoptError(f"--darkfactory-ref {ref!r} is not a full 40-character commit SHA: init writes only SHA-pinned references. "
+                         "Pass the SHA, or --allow-unpinned to accept a branch or tag (organisations that require SHA pinning refuse it)")
     if not _REPO.match(args.darkfactory_repo):
         raise AdoptError(f"--darkfactory-repo {args.darkfactory_repo!r} is not OWNER/REPO")
     if args.board_owner and not re.match(r"^[A-Za-z0-9][A-Za-z0-9-]*$", args.board_owner):
@@ -989,8 +1012,8 @@ def _init_command(args, out: Callable[[str], None]) -> int:
     for n, v in (("--board", args.board), ("--tracking-issue", args.tracking_issue)):
         if v is not None and v < 1:
             raise AdoptError(f"{n} must be a positive number")
-    opts = InitOptions(args.board, args.board_owner, args.tracking_issue, args.darkfactory_ref, args.darkfactory_repo, args.repo,
-                       tuple(labels), parse_secret_map(args.secret_map, args.secret_convention))
+    opts = InitOptions(args.board, args.board_owner, args.tracking_issue, ref, args.darkfactory_repo, args.repo,
+                       tuple(labels), parse_secret_map(args.secret_map, args.secret_convention), args.allow_unpinned)
     results = init(args.target, opts, force=args.force, dry_run=args.dry_run)
     verb = {"created": "would create", "unchanged": "unchanged", "updated": "would update", "overwritten": "would overwrite",
             "skipped": "would skip"} if args.dry_run else None
