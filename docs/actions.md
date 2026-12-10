@@ -95,6 +95,14 @@ python -m darkfactory.actions check templates/dark-factory-caller.yml --caller
 
 ## Does the Codex sandbox run on a GitHub-hosted runner?
 
+The [manual qualification](first-qualification.md) passed on
+[GitHub-hosted Ubuntu](https://github.com/GuicedEE/DarkFactory/actions/runs/48562072594)
+at commit `072bb5b9a30ee964553b2724f704528aa217872b`. The runner reported
+Ubuntu 26.04.1, kernel 7.0.0-1020-azure, and
+`kernel.apparmor_restrict_unprivileged_userns=1`. The bubblewrap namespace
+command exited 0 without a sysctl change. This was not a Codex model call,
+credential-boundary test, or run of the board workflow.
+
 **Not established by a run.** What is known, from the documentation and issue trackers, and what is not:
 
 * Codex on Linux runs commands in a bubblewrap sandbox. The Codex documentation says to install `bubblewrap` first, that Codex uses the first `bwrap` on `PATH`, and that on **Ubuntu 24.04** it may still warn that it cannot create the needed user namespace after `bubblewrap` is installed. It gives an AppArmor profile (`apparmor-profiles` plus `/usr/share/apparmor/extra-profiles/bwrap-userns-restrict` loaded with `apparmor_parser -r`) and, as a broader fallback, `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` ([Codex sandboxing](https://learn.chatgpt.com/docs/sandboxing.md), read 2026-12-10).
