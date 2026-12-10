@@ -10,6 +10,7 @@ It implements the [delivery protocol](https://github.com/GuicedEE/DevelopmentSui
 python -m darkfactory.orchestrate <project> [--owner GuicedEE] [--plan plan.json]
         [--max-parallel 4] [--max-slices N] [--resume-interrupted] [--strict-done]
         [--dry-run] [--show-briefs] [--verify] [--repair-attempts N] [--check COMMAND] [--json] [--events FILE] [--profile dark-factory|generic]
+        [--no-scenario-author] [--scenario-author-attempts N]
         [--executor claude|command|fake] [--claude CMD] [--model M] [--max-budget-usd 5]
         [--timeout-minutes 90] [--tools git,gh,python] [--allow-rule RULE] [--keep-clones]
         [--log-dir DIR] [--snapshot FILE] [--command ARGV...]
@@ -29,9 +30,10 @@ python -m darkfactory.orchestrate 99 --snapshot tests/fixtures/orchestrate/five-
 2. Resolve the slices with `darkfactory.queue.build_queue`. For scheduling, an issue at **In Review** counts as satisfied: its work is on the default branch, and waiting for the maintainer to set Done would stop a five-issue chain after one slice. `--strict-done` restores the strict reading (dependants wait for Done or a closed issue).
 3. **Promote**: an issue that is Blocked, has native blockers that are all satisfied now, and has never carried a run marker is set to Ready, with a comment. Backlog is never promoted. An issue Blocked by a run (a protected action or a failure) carries a marker and is never promoted by the tool; the maintainer returns it to Ready. An issue Blocked with no native blockers is not promoted.
 4. **Select** from the first slice: Ready issues with no unfinished blocker. At most `--max-parallel` run together. Two issues of one repository run together only when both declare allowed paths and the paths are disjoint (a shared file is not disjoint). An issue of the same repository that is already In Progress counts the same way. Deferred issues run in a later pass. Issues in different repositories run together.
-5. **Brief**: resolve the base revision with `git ls-remote --symref` and render the brief from `docs/templates/dark-factory-subagent-brief.md` (every field below). An issue whose brief cannot be completed is **held**: it is reported with the reason, left Ready, and nothing is written to the board for it.
-6. **Start**: post the run marker, then set In Progress. The marker comes first so that a crash between the two leaves a Ready issue with a started marker, which is safe to dispatch again as the next attempt.
-7. **Run** each brief through the executor, in parallel threads. When one finishes, read the board again and decide from its Status:
+5. **Scenario author** (DarkFactory#7, [below](#the-scenario-author)): a selected issue that has neither a scenario nor a recorded skip first gets a scenario-author run, before any implementer exists. Issues that already have one skip this step.
+6. **Brief**: resolve the base revision with `git ls-remote --symref` (after the author step, so the base includes the scenario commit) and render the brief from `docs/templates/dark-factory-subagent-brief.md` (every field below). An issue whose brief cannot be completed is **held**: it is reported with the reason, left Ready, and nothing is written to the board for it.
+7. **Start**: post the run marker, then set In Progress. The marker comes first so that a crash between the two leaves a Ready issue with a started marker, which is safe to dispatch again as the next attempt.
+8. **Run** each brief through the executor, in parallel threads. When one finishes, read the board again and decide from its Status:
 
    | Board status after the run | Outcome | Action |
    | --- | --- | --- |
@@ -41,7 +43,40 @@ python -m darkfactory.orchestrate 99 --snapshot tests/fixtures/orchestrate/five-
    | anything else (the run crashed, timed out, exited non-zero or exited 0 without reporting) | `failed` | the orchestrator posts a Blocked comment (Attempted, Stopped by, Needed) and sets Blocked; dependants are not dispatched |
 
    The board decides, not the exit code: a run that set In Review and then exited 3 is a `review` with the exit code in the detail. A finished marker with the outcome is posted every time.
-8. After each issue finishes the board is refetched and revalidated and newly unblocked issues are promoted, so the next pass sees them. The loop ends when a pass dispatches nothing, or after `--max-slices` passes. The final report says why every unfinished issue was not dispatched.
+9. After each issue finishes the board is refetched and revalidated and newly unblocked issues are promoted, so the next pass sees them. The loop ends when a pass dispatches nothing, or after `--max-slices` passes. The final report says why every unfinished issue was not dispatched.
+
+## The scenario author
+
+[DARK-FACTORY-SCENARIOS.md](https://github.com/GuicedEE/DevelopmentSuite/blob/master/docs/DARK-FACTORY-SCENARIOS.md) separates the party that checks the work from the party that does it. The brief contract starts an implementer only when the issue has a scenario or a skip, so without this step an issue with neither would be held for want of one. By default the orchestrator now produces it. `--no-scenario-author` (library: `scenario_author=False`) restores the earlier behaviour: such an issue is held with "no scenario" and nothing runs.
+
+**When it runs.** For each issue selected in a pass that has no scenario and no skip: no plan `scenario`, and no `Scenario: factory/scenarios/...` or `Scenario: skipped...` comment. The issue must otherwise have a complete brief (allowed paths, push mode and check date, AGENTS.md, skills). An issue that already has a scenario or a recorded skip gets no extra run and no extra event.
+
+**What runs.** One subagent through the same `Executor`, with a brief built in `darkfactory/scenario.py` from the scenario template and the brief contract. It carries the issue (read via `gh issue view`), the owning repository at its base revision, the push mode (and the issue authorisation for PR-required repositories), the scenario form, the skip form with the two skip rules, and the delivery rules for the author: write `factory/scenarios/<issue-repo>-<number>/scenario.md` (and fixtures only where needed), run it once against the base revision and record the observed result in it, commit with `Scenario for <issue-repo>#<number>`, `git pull --rebase` and `git push origin HEAD:<branch>` (no force, no pull request), verify the commit on `origin/<branch>`, then comment `Scenario: factory/scenarios/<issue-repo>-<number>/ at <sha> (base <base-sha>)`. For a documentation-only or evidence-only issue it instead pushes nothing and records the skip comment (rule and reason). It does not change the board status. Its allowed paths are the scenario directory and the plan's `scenario_test_paths` (test files that must live in the build's test tree), nothing else. The request is marked `env = {DARKFACTORY_ROLE: scenario-author, DARKFACTORY_SCENARIO_DIR: <dir>}`; an implementer request has no `DARKFACTORY_ROLE`. Its clone is `<clone_root>/<owner>-<repo>-<n>-s<k>` and its `attempt` is `1000 + k`, so executor logs and clones never collide with the implementer's `a<attempt>`.
+
+**Independence.** The author runs first, while the issue is still Ready and carries no run marker, so no implementer branch, commit, plan or diff exists for it to see. Its brief contains none of the implementer's allowed paths, plan `context` or workdir. An issue that already has a run marker (an earlier implementer attempt, or an interrupted run) and still has no scenario is **held** instead: an implementer may have pushed, so an independent scenario can no longer be authored automatically; record a `Scenario:` or skip comment by hand or set the plan's `scenario`.
+
+**After the run** the board is read again (full validation) and each author run is judged from the issue and the default branch, not from the exit code:
+
+| Observed | Result |
+| --- | --- |
+| A `Scenario:` comment naming this issue's directory and a commit (`at <sha>`), and the default branch has moved since the author's base | `scenario` |
+| A skip comment (`Scenario: skipped.`) with `Rule: documentation-only` or `evidence-only` and a `Reason:` | `skip` |
+| Neither; a scenario comment for another directory or without a commit; a scenario comment but nothing pushed (the default branch is still at the author's base); a skip without a valid rule or reason; the status no longer Ready; the run crashed, timed out or raised | `failed` |
+
+On `scenario` or `skip` the issue is considered afresh: the implementer's brief carries the scenario location, `factory/scenarios/**` (and the plan's `scenario_test_paths`) are read-only for it, its base revision is the new tip and so includes the scenario commit. On `failed` the issue is **held** with the reason, stays Ready, the orchestrator posts a "Scenario author stopped" comment and a `finished ... outcome=failed` marker, and no implementer starts. It is not run again in the same orchestrator run. A later run tries again, up to `--scenario-author-attempts N` author runs per issue (default 2, counted from the markers); after that the issue is held without a run until the maintainer records a scenario or skip or raises the limit.
+
+**Allowed paths.** An issue whose plan `allowed_paths` overlap its scenario directory (for example `**` or `factory/**`) is held: the implementer must be unable to write the scenario, and an allow rule broad enough to include it is refused rather than overridden by a deny rule. A `Scenario:` or skip comment found on the issue is also checked for form (this issue's directory and a commit; a skip's rule and reason): a malformed one is reported as a hold reason instead of being trusted.
+
+**Push authority.** The author pushes under the same guardrails as an implementer, so the existing checks decide whether it may run at all: a PR-required repository without the issue-level authorisation in the plan, an archived or unverified repository, or a missing check date holds the issue before any author run, with nothing written to the board.
+
+Markers (distinct from the run markers, which they never affect):
+
+```text
+<!-- dark-factory:scenario-author issue=owner/repo#n attempt=k state=started -->
+<!-- dark-factory:scenario-author issue=owner/repo#n attempt=k state=finished outcome=scenario|skip|failed -->
+```
+
+Limits, stated plainly: the orchestrator reads the default branch with `git ls-remote` only, so it can tell that something was pushed but not what; it does not open the scenario or check that it covers the acceptance items (the verifier, [DarkFactory#5](https://github.com/GuicedEE/DarkFactory/issues/5), runs it at the pushed commit). A `Scenario:` comment that names a commit that was never pushed is caught in the run that produced it (the branch did not move) but is not caught if it is found on a later invocation. These tests drive a fake executor; the `claude` CLI on the development machine was not authenticated, so no real author subagent has been run.
 
 ## State on the board
 
@@ -87,18 +122,18 @@ How each required brief field is filled:
 | Push mode | Plan `push_mode` and `push_checked` (copy them from the guardrails table). |
 | AGENTS.md, skills | Plan `agents_md` and `skills` (`none` is a valid value). |
 | Allowed paths | Plan `allowed_paths`. |
-| Scenario | Plan `scenario`, else the latest issue comment line `Scenario: factory/scenarios/...` or `Scenario: skipped...`. `factory/scenarios/**` is then added to the read-only paths. |
+| Scenario | Plan `scenario`, else the latest issue comment line `Scenario: factory/scenarios/...` or `Scenario: skipped...` (recorded by the scenario author when the issue had neither). `factory/scenarios/**` is then added to the read-only paths, with the plan's `scenario_test_paths`. |
 | Concurrent briefs | The other issues of the same repository in the same batch (and In Progress ones with declared paths). |
 | Isolated clone | `<clone_root>/<owner>-<repo>-<n>-a<attempt>`, created by the executor and removed by it when clean and fully pushed. |
 | Delivery rules, final report | The template's text, with the push mode, branch and co-author line filled in, and one added line saying the orchestrator already set In Progress and recorded the run. The plan keys `read_first` and `delivery_rules` replace the text for offline rehearsals only. |
 
-An issue is **held** (not started, not written to) when: allowed paths are not declared, there is no scenario or skip comment, the push mode is missing, Read-only (archived) or Unverified, PR required without the maintainer's authorisation, there is no check date, `agents_md` or `skills` is missing, or the base revision cannot be read. This follows the brief contract (an incomplete brief is not dispatched) without writing Blocked on an issue whose only problem is operator input.
+An issue is **held** (not started, not written to) when: allowed paths are not declared, there is no scenario or skip comment and the scenario author cannot or may not run (see above; with `--no-scenario-author`, whenever there is none), its allowed paths include the scenario directory, a scenario comment is malformed, the push mode is missing, Read-only (archived) or Unverified, PR required without the maintainer's authorisation, there is no check date, `agents_md` or `skills` is missing, or the base revision cannot be read. This follows the brief contract (an incomplete brief is not dispatched) without writing Blocked on an issue whose only problem is operator input.
 
 ## Hooks
 
 * **Verifier** (DarkFactory#5): `Orchestrator(..., verifier=callable)` or `orchestrate.main(..., verifier=callable)`. It is called once per issue that is In Review after the run, with a `VerifyContext` (`key`, `repo`, `number`, `attempt`, `base_sha`, `default_branch`, `result`, `ops`). The board is read again afterwards, so a verifier that sets Blocked stops the issue and its dependants. A verifier that raises sets Blocked with a comment, and one that sends the issue back to In Progress (what `darkfactory.verify` does on a failed row) ends as `failed`: the orchestrator sets Blocked, because an unattended run has nobody to rework it. `darkfactory.verify` is not imported by the orchestrator unless `--verify` is given. `--verify` (or `orchestrate.make_verifier(work_dir, timeout)`) adapts `verify_issue` from DarkFactory#5: it verifies the tip of the default branch, read with `git ls-remote` when the run ended, in a separate clone.
 * **Repair** (DarkFactory#6, [repair.md](repair.md)): `--repair-attempts N` (default 2 on the command line, 0 disables, library default 0) and `--check COMMAND`. When the verifier returns a failing receipt (`fail`, with the issue sent back to In Progress), or the `--check` command fails in a clone of the tip of the default branch, a diagnosing subagent makes up to N recorded repair attempts through the same executor, the gates run again after each, and after the last failure (or at once for a rejected attempt: a removed or skipped test, a weakened assertion, an edited scenario) the issue is set Blocked with a decision-required comment. A repaired issue ends `review`. With `--repair-attempts 0` a failing verifier is Blocked as described above. The comment markers are `dark-factory:repair` and `dark-factory:repair-escalated`; the budget is derived from them, so a re-run never exceeds the limit.
-* **Events** (DarkFactory#1): `on_event(dict)` receives `run_start`, `validated`, `pass_start`, `promote`, `dispatch`, `held`, `deferred`, `interrupted`, `foreign_in_progress`, `executor_finished`, `verified`, `verify_error`, `issue_finished`, `pass_end`, `refused` and `run_end`, each with `ts`, `project` and `pass`. Bounded repair adds `check`, `repair_start`, `repair_attempt` and `repair_escalated` (fields in [repair.md](repair.md#events)); none of the events above changed. `--events FILE` appends them as JSON lines. A callback that raises is reported once and then ignored; it never stops the run.
+* **Events** (DarkFactory#1): `on_event(dict)` receives `run_start`, `validated`, `pass_start`, `promote`, `dispatch`, `held`, `deferred`, `interrupted`, `foreign_in_progress`, `executor_finished`, `verified`, `verify_error`, `issue_finished`, `pass_end`, `refused` and `run_end`, each with `ts`, `project` and `pass`. Bounded repair adds `check`, `repair_start`, `repair_attempt` and `repair_escalated` (fields in [repair.md](repair.md#events)). The scenario author adds two, only for an issue that needed one: `scenario_author_start` (`issue`, `attempt`, `base_sha`, `branch`, `scenario_dir`, `allowed_paths`, `workdir`) and `scenario_author_done` (`issue`, `attempt`, `outcome` = `scenario|skip|failed`, `reason`, `ok`, `exit_code`, `timed_out`, `error`, `elapsed_s`, `base_sha`, `head_sha` = the default-branch tip after the run, `scenario_sha`, `skip_rule`, `details`, `clone_kept`, `output_tail`). A failed author run is also reported with the existing `held` event. None of the earlier events changed. The ledger ([ledger.md](ledger.md)) does not count author runs as implementer runs and preserves the two new events as unknown event types. `--events FILE` appends them as JSON lines. A callback that raises is reported once and then ignored; it never stops the run.
 
 ## Executors
 
@@ -159,6 +194,8 @@ The executor clones `clone_url` to the isolated path (a read of the remote) and 
 ```text
 python -m unittest discover -s tests -t .
 ```
+
+`tests/test_scenario.py` covers the scenario author on the same fixture board with the plan's scenarios removed (`tests/fixtures/orchestrate/plan-no-scenarios.json`, also usable for a rehearsal: `python -m darkfactory.orchestrate 99 --snapshot tests/fixtures/orchestrate/five-issues.json --executor fake --plan tests/fixtures/orchestrate/plan-no-scenarios.json`): ordering, the author's brief, held and failed cases, the push-authority hold, events, and one test against local bare git repositories. The fake executor that also plays the author is `darkfactory.scenario.FakeScenarioExecutor`.
 
 `tests/fixtures/orchestrate/five-issues.json` is a hand-built board of five dependent issues in two repositories (`DarkFactory#101` and `Services#201` are roots; `#102` and `#103` need `#101`; `Services#202` needs `#102` and `#201`) that passes the validator, with `plan.json` for it. All orchestration tests run on `MemoryOps` and `FakeExecutor`, and none touches GitHub or the network. `stub_claude.py` stands in for the `claude` CLI to test the executor with real processes, a local bare remote and real clones.
 

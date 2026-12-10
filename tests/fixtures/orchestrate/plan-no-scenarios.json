@@ -1,0 +1,45 @@
+{
+  "clone_root": "clones",
+  "co_author": "Claude <noreply@anthropic.com>",
+  "defaults": {
+    "agents_md": "AGENTS.md",
+    "skills": "none"
+  },
+  "repos": {
+    "GuicedEE/DarkFactory": {
+      "push_mode": "Direct push",
+      "push_checked": "2026-12-10"
+    },
+    "GuicedEE/Services": {
+      "push_mode": "Direct push",
+      "push_checked": "2026-12-10"
+    }
+  },
+  "issues": {
+    "GuicedEE/DarkFactory#101": {
+      "allowed_paths": [
+        "src/parser/**"
+      ]
+    },
+    "GuicedEE/Services#201": {
+      "allowed_paths": [
+        "schema/**"
+      ]
+    },
+    "GuicedEE/DarkFactory#102": {
+      "allowed_paths": [
+        "src/engine/**"
+      ]
+    },
+    "GuicedEE/DarkFactory#103": {
+      "allowed_paths": [
+        "src/**"
+      ]
+    },
+    "GuicedEE/Services#202": {
+      "allowed_paths": [
+        "integration/**"
+      ]
+    }
+  }
+}

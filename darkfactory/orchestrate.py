@@ -22,6 +22,11 @@ fails (or whose ``--check`` command fails) gets that many diagnosing-subagent re
 and is then set Blocked with a decision-required comment. The default for the library is 0 (today's behaviour);
 ``--repair-attempts`` defaults to 2 on the command line.
 
+Scenario author (DarkFactory#7, docs/orchestrate.md): an issue with neither a scenario nor a recorded skip first gets a
+scenario-author subagent run through the same executor, before any implementer exists; the implementer is dispatched only
+after the board shows the scenario or skip, with the scenario location read-only. ``--no-scenario-author`` restores the
+earlier behaviour of holding such an issue.
+
 No service, no leases, no credential store. One operator runs one orchestrator per board at a time.
 """
 from __future__ import annotations
@@ -33,13 +38,14 @@ import subprocess
 import sys
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait, FIRST_COMPLETED
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Callable
 
+from darkfactory import scenario as scen
 from darkfactory.executor import Executor, RunRequest, RunResult
 from darkfactory.ops import Ops
 from darkfactory.queue import QueueError, build_queue
@@ -129,9 +135,11 @@ class Plan:
          "repos": {"owner/repo": {"push_mode": "Direct push", "push_checked": "2026-12-10", "clone_url": "...",
                                   "push_authorisation": "...", "agents_md": "AGENTS.md", "skills": "none"}},
          "issues": {"owner/repo#n": {"allowed_paths": ["src/**"], "context": "...", "scenario": "...",
-                                     "skills": "...", "agents_md": "...", "read_only_paths": ["..."]}}}
+                                     "skills": "...", "agents_md": "...", "read_only_paths": ["..."],
+                                     "scenario_test_paths": ["..."]}}}
 
-    Lookup order for a field is the issue, then its repository, then ``defaults``.
+    Lookup order for a field is the issue, then its repository, then ``defaults``. ``scenario_test_paths`` are test files
+    the scenario author may commit outside ``factory/scenarios/`` (docs/orchestrate.md); they are read-only for the implementer.
     """
     clone_root: str | None = None
     co_author: str = "Claude <noreply@anthropic.com>"
@@ -217,7 +225,7 @@ class Candidate:
         return self.item.key
 
 
-SCENARIO_RE = re.compile(r"^\s*Scenario:\s*(factory/scenarios/\S+.*|skipped\b.*)$", re.I | re.M)
+SCENARIO_RE = scen.SCENARIO_RE      # the `Scenario:` line (a location or a skip); defined with the scenario author
 
 _DELIVERY = """\
 DELIVERY RULES
@@ -351,6 +359,7 @@ class RunReport:
     foreign: list[str] = field(default_factory=list)           # In Progress without a run marker; not touched
     held: dict[str, list[str]] = field(default_factory=dict)   # Ready but not dispatchable (incomplete brief, repo busy)
     waiting: dict[str, str] = field(default_factory=dict)      # unfinished and not dispatched, with the reason
+    authored: dict[str, str] = field(default_factory=dict)     # scenario-author runs: scenario | skip | failed
 
     @property
     def exit_code(self) -> int:
@@ -423,16 +432,21 @@ class Orchestrator:
                  verifier: Verifier | None = None, on_event: EventFn | None = None, dry_run: bool = False,
                  log: Callable[[str], None] = lambda s: print(s, flush=True), show_briefs: bool = False,
                  repair_attempts: int = 0, checker: Callable[[VerifyContext], Verdict] | None = None,
-                 repair_guard: Callable[[Target, str, str], GuardReport] | None = None):
+                 repair_guard: Callable[[Target, str, str], GuardReport] | None = None,
+                 scenario_author: bool = True, scenario_author_attempts: int = scen.DEFAULT_ATTEMPTS):
         if max_parallel < 1:
             raise ValueError("max_parallel must be at least 1")
         if repair_attempts < 0:
             raise ValueError("repair_attempts must not be negative")
+        if scenario_author_attempts < 1:
+            raise ValueError("scenario_author_attempts must be at least 1")
         self.project, self.owner, self.ops, self.snapshot_fn, self.executor, self.plan = project, owner, ops, snapshot_fn, executor, plan
         self.git, self.max_parallel, self.max_slices = git, max_parallel, max_slices
         self.resume_interrupted, self.accept_in_review, self.profile = resume_interrupted, accept_in_review, profile
         self.verifier, self.on_event, self.dry_run, self.log, self.show_briefs = verifier, on_event, dry_run, log, show_briefs
         self.repair_attempts, self.checker, self.repair_guard = repair_attempts, checker, repair_guard
+        self.scenario_author, self.scenario_author_attempts = scenario_author, scenario_author_attempts
+        self._author_failed: dict[str, str] = {}     # issues whose author run failed in this process: not run again
         self.report = RunReport()
         self._clone_root = plan.clone_root or str(Path(tempfile.gettempdir()) / "darkfactory-clones")
         self._pass = 0
@@ -519,14 +533,33 @@ class Orchestrator:
             problems.append("allowed paths are not declared in the plan")
         f["read_only_paths"] = list(p.get(key, repo, "read_only_paths", []) or [])
         scenario = p.get(key, repo, "scenario")
+        failed_here = self._author_failed.get(key) if not scenario else None
+        if not scenario and not failed_here:
+            rec = scen.inspect_record(comments, repo, it.number)      # the latest `Scenario:` line, checked for its form
+            if rec.kind:
+                scenario = rec.line
+                problems += rec.problems
+        f["needs_scenario"] = False
         if not scenario:
-            found = [m.group(1).strip() for t in comments for m in SCENARIO_RE.finditer(t)]
-            scenario = found[-1] if found else None
-        if not scenario:
-            problems.append("no scenario: the issue has neither a `Scenario: factory/scenarios/...` comment nor a skip comment")
+            if failed_here:
+                problems.append(failed_here)     # an author run in this process left nothing valid: never trust a stray comment
+            elif not self.scenario_author:
+                problems.append("no scenario: the issue has neither a `Scenario: factory/scenarios/...` comment nor a skip comment")
+            else:
+                # the scenario author runs first (_author_phase); it may not when an implementer has already run
+                problems += scen.author_blockers(key, comments, bool(history(comments, key).markers), self.scenario_author_attempts)
+                f["needs_scenario"] = True
         f["scenario"] = scenario
+        test_paths = list(p.get(key, repo, "scenario_test_paths", []) or [])
+        f["read_only_paths"] += [t for t in test_paths if t not in f["read_only_paths"]]
         if scenario and scenario.lower().startswith("factory/scenarios/") and "factory/scenarios/**" not in f["read_only_paths"]:
             f["read_only_paths"].append("factory/scenarios/**")
+        if f["needs_scenario"] or (scenario and scenario.lower().startswith("factory/scenarios/")):
+            sdir = scen.scenario_dir(repo, it.number)
+            clash = [x for x in f["allowed_paths"] if any(paths_overlap(x, y) for y in (sdir, *test_paths))]
+            if clash:
+                problems.append(f"allowed path(s) {', '.join(clash)} include the scenario ({sdir}) or its test files: "
+                                "the implementer must not be able to write them")
         mode = p.get(key, repo, "push_mode")
         checked = p.get(key, repo, "push_checked", "")
         if mode not in PUSH_MODES:
@@ -579,6 +612,132 @@ class Orchestrator:
                 continue
             chosen.append(c)
         return chosen, deferred
+
+    # -- scenario author (DarkFactory#7): before the implementer, for an issue with no scenario and no skip
+    def _author_run(self, c: Candidate) -> scen.AuthorRun:
+        """Resolve the author's base revision (a read-only ``git ls-remote``) and build its brief and request."""
+        it, f = c.item, c.resolved
+        clone_url = self.plan.get(c.key, it.repo, "clone_url") or f"https://github.com/{it.repo}.git"
+        branch, sha = resolve_base(self.git, clone_url)
+        h = scen.author_history(self._comments(it), c.key)
+        k = h.started + 1
+        test_paths = list(self.plan.get(c.key, it.repo, "scenario_test_paths", []) or [])
+        workdir = str(Path(self._clone_root) / f"{it.repo.replace('/', '-')}-{it.number}-s{k}")
+        resume_note = (f"An earlier scenario-author attempt ({h.started}) started and never reported an end. Before doing "
+                       f"anything, read the issue comments and `git log origin/{branch} -- {scen.scenario_dir(it.repo, it.number)}`, "
+                       "and amend what is already pushed instead of adding a second scenario.") if h.interrupted else ""
+        brief = scen.render_author_brief(
+            repo=it.repo, number=it.number, title=it.title, project=self.project, owner=self.owner, attempt=k,
+            base_sha=sha, branch=branch, clone_url=clone_url, workdir=workdir, push_mode=f["push_mode"],
+            push_checked=f["push_checked"], push_authorisation=f["push_authorisation"], agents_md=f["agents_md"],
+            skills=f["skills"], prerequisites=", ".join(f"{b} ({self._blocker_status(b)})" for b in it.blocked_by) or "none",
+            co_author=self.plan.co_author, maintainer_checkout=self.plan.maintainer_checkout,
+            clone_root_note="The orchestrator removes the clone after your run when it is clean and fully pushed, and keeps it otherwise; do not delete it yourself.",
+            extra_paths=test_paths, read_first=self.plan.get(c.key, it.repo, "read_first"), resume_note=resume_note)
+        return scen.make_request(key=c.key, repo=it.repo, number=it.number, title=it.title, attempt=k, brief=brief,
+                                 workdir=workdir, clone_url=clone_url, branch=branch, base_sha=sha, project=self.project,
+                                 owner=self.owner, extra_paths=test_paths)
+
+    def _execute_author(self, run: scen.AuthorRun) -> RunResult:
+        t0 = time.monotonic()
+        try:
+            return self.executor.run(run.request)
+        except Exception as exc:   # an executor bug or environment failure, not a subagent outcome
+            return RunResult(ok=False, error=f"executor error: {exc!r}", elapsed_s=time.monotonic() - t0)
+
+    def _hold(self, key: str, reasons: list[str]) -> None:
+        self.report.held[key] = reasons
+        self.log(f"  {key} held: " + "; ".join(reasons))
+        self._event("held", issue=key, reasons=reasons)
+
+    def _author_phase(self, chosen: list[Candidate]) -> list[Candidate]:
+        """Run the scenario author for every chosen issue with neither a scenario nor a skip, before any implementer.
+
+        The author runs while the issue is still Ready and carries no run marker, so no implementer branch or diff
+        exists for it to see. Afterwards the board is read again: an issue that now carries a valid ``Scenario:`` or skip
+        comment is considered afresh (its scenario is read-only for the implementer, whose base revision now includes
+        the scenario commit); any other issue is held with the reason and no implementer starts. Returns the
+        candidates that may go on."""
+        need = [c for c in chosen if c.resolved.get("needs_scenario")]
+        if not need:
+            return chosen
+        prepared: list[tuple[Candidate, scen.AuthorRun]] = []
+        for c in need:
+            try:
+                prepared.append((c, self._author_run(c)))
+            except Exception as exc:
+                self._hold(c.key, [f"cannot prepare the scenario author run: {exc}"])
+        dropped = {c.key for c in need} - {c.key for c, _ in prepared}
+        if self.dry_run:
+            for c, run in prepared:
+                self.log(f"  would run the scenario author for {c.key} first (attempt {run.attempt}) in {run.request.workdir}")
+                if self.show_briefs:
+                    self.log(f"--- scenario author brief for {c.key} ---\n{run.request.brief}")
+                c.resolved["scenario"] = "<recorded by the scenario author before this run starts>"
+                if "factory/scenarios/**" not in c.read_only_paths:
+                    c.read_only_paths.append("factory/scenarios/**")
+            return [c for c in chosen if c.key not in dropped]
+        for c, run in prepared:
+            self.ops.comment(c.item.repo, c.item.number, f"{scen.format_author_marker(c.key, run.attempt, 'started')}\n"
+                             f"Dark Factory orchestrator started scenario author attempt {run.attempt} at {_now()} from base "
+                             f"`{run.base_sha}` on `{run.branch}`: the issue has neither a scenario nor a recorded skip.")
+            self._event("scenario_author_start", issue=c.key, attempt=run.attempt, base_sha=run.base_sha, branch=run.branch,
+                        scenario_dir=run.scenario_dir, allowed_paths=run.request.allowed_paths, workdir=run.request.workdir)
+            self.log(f"  scenario author for {c.key} attempt {run.attempt}")
+        results: dict[str, RunResult] = {}
+        if prepared:
+            with ThreadPoolExecutor(max_workers=len(prepared)) as pool:
+                futs = {pool.submit(self._execute_author, run): run for _, run in prepared}
+                try:
+                    for f in as_completed(futs):
+                        results[futs[f].key] = f.result()
+                except BaseException:
+                    abort = getattr(self.executor, "abort", None)
+                    if abort:
+                        abort()
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    raise
+            snap = self._validated()        # the board as it is now: nothing from before the author is trusted
+            self._remember(snap)
+            current = snap.by_key()
+        goahead: dict[str, Candidate] = {}
+        for c, run in prepared:
+            it, result = c.item, results[c.key]
+            comments = self._comments(it)
+            tip, tip_error = None, ""
+            try:
+                tip = resolve_base(self.git, run.clone_url)[1]
+            except Exception as exc:
+                tip_error = str(exc)
+            verdict = scen.judge(run, it.repo, it.number, comments, result, tip, tip_error)
+            status = current[c.key].status
+            if verdict.outcome != "failed" and status != READY:
+                verdict = scen.AuthorVerdict("failed", f"the status is {status}, not Ready, after the scenario author run "
+                                                       "(the author must not change it)", verdict.record)
+            self._event("scenario_author_done", issue=c.key, attempt=run.attempt, outcome=verdict.outcome, reason=verdict.reason,
+                        ok=result.ok, exit_code=result.exit_code, timed_out=result.timed_out, error=result.error,
+                        elapsed_s=round(result.elapsed_s, 2), base_sha=run.base_sha, head_sha=tip,
+                        scenario_sha=verdict.record.sha or None, skip_rule=verdict.record.rule or None,
+                        details=result.details, clone_kept=result.clone_kept, output_tail=result.output[-500:])
+            self.report.authored[c.key] = verdict.outcome
+            if verdict.outcome == "failed":
+                self.ops.comment(it.repo, it.number, scen.failure_comment(c.key, it.number, run.attempt, verdict, run, result))
+                reason = f"the scenario author left neither a scenario nor a skip: {verdict.reason}"
+                self._author_failed[c.key] = f"no scenario and no skip: {reason} (no implementer is started)"
+                self._hold(c.key, [reason])
+                continue
+            what = "a scenario" if verdict.outcome == "scenario" else f"a skip ({verdict.record.rule})"
+            self.ops.comment(it.repo, it.number, f"{scen.format_author_marker(c.key, run.attempt, 'finished', verdict.outcome)}\n"
+                             f"Dark Factory orchestrator: scenario author attempt {run.attempt} finished and recorded {what}: "
+                             f"{verdict.record.line}. The implementer is dispatched next." + (f" ({verdict.reason})" if verdict.reason else ""))
+            self.log(f"  {c.key} scenario author attempt {run.attempt}: {verdict.outcome}")
+            fresh, problems, _ = self._consider(it, READY)
+            if fresh is None:
+                self._hold(c.key, problems)
+            else:
+                goahead[c.key] = fresh
+        ran = {c.key for c, _ in prepared}
+        return [goahead.get(c.key, c) for c in chosen if c.key in goahead or c.key not in ran | dropped]
 
     # -- one pass
     def _plan_pass(self, snap: Snapshot, queue) -> tuple[list[Candidate], dict]:
@@ -858,6 +1017,7 @@ class Orchestrator:
         for k, why in deferred.items():
             self._event("deferred", issue=k, reasons=why)
             self.log(f"  {k} deferred to a later pass: " + "; ".join(why))
+        chosen = self._author_phase(chosen)
         chosen = self._prepare(chosen)
         if self.show_briefs:
             for c in chosen:
@@ -955,6 +1115,8 @@ def format_report(r: RunReport) -> str:
     lines.append(f"passes: {r.passes}; dispatched: {len(r.outcomes)}; promoted: {len(r.promoted)}")
     for k, o in r.outcomes.items():
         lines.append(f"  {o.outcome:8} {k} attempt {o.attempt}" + (f"  {o.detail}" if o.detail else ""))
+    for k, how in r.authored.items():
+        lines.append(f"  scenario author {k}: {how}")
     for k in r.interrupted:
         lines.append(f"  interrupted {k}: In Progress with an unfinished run; not started again")
     for k in r.foreign:
@@ -984,6 +1146,10 @@ def main(argv: list[str] | None = None, *, ops: Ops | None = None, snapshot_fn: 
                          f"(default {DEFAULT_ATTEMPTS}; 0 disables repair and keeps the earlier behaviour)")
     ap.add_argument("--check", metavar="COMMAND", help="run COMMAND (no shell; split like a POSIX shell, use forward slashes) in a fresh clone "
                     "of the default branch after each issue reaches In Review; a failure goes to repair")
+    ap.add_argument("--no-scenario-author", action="store_true",
+                    help="do not run the scenario author (DarkFactory#7): an issue with neither a scenario nor a skip is held, as before")
+    ap.add_argument("--scenario-author-attempts", type=int, default=scen.DEFAULT_ATTEMPTS, metavar="N",
+                    help=f"scenario-author runs allowed per issue before it is held for the maintainer (default {scen.DEFAULT_ATTEMPTS})")
     ap.add_argument("--show-briefs", action="store_true", help="print each brief that would be or is sent")
     ap.add_argument("--profile", default="dark-factory", choices=["dark-factory", "generic"])
     ap.add_argument("--json", action="store_true", help="print the final report as JSON")
@@ -1013,7 +1179,6 @@ def main(argv: list[str] | None = None, *, ops: Ops | None = None, snapshot_fn: 
         plan = Plan.load(args.plan) if args.plan else Plan()
         log_dir = args.log_dir or str(Path(plan.clone_root or Path(tempfile.gettempdir()) / "darkfactory-clones") / "logs")
         if args.snapshot:
-            from darkfactory.executor import FakeExecutor
             from darkfactory.ops import MemoryOps
             if args.executor != "fake":
                 raise Refused("setup", "--snapshot rehearses on an in-memory board and needs --executor fake")
@@ -1027,8 +1192,9 @@ def main(argv: list[str] | None = None, *, ops: Ops | None = None, snapshot_fn: 
                     items.append(replace(i, status=st, state="CLOSED" if st == DONE else i.state))
                 return Snapshot(_s.owner, _s.project, items, _s.fetched_at, _s.complete)
             ops = memory
-            executor = executor or FakeExecutor(memory)
-            git = lambda a: "ref: refs/heads/master\tHEAD\n" + "0" * 40 + "\tHEAD\n"   # noqa: E731  rehearsal: no network
+            tip = [0]       # the rehearsal remote's tip; a rehearsed scenario author "pushes" by advancing it
+            executor = executor or scen.rehearsal_executor(memory, lambda: tip.__setitem__(0, tip[0] + 1))
+            git = lambda a: "ref: refs/heads/master\tHEAD\n" + f"{tip[0]:040x}" + "\tHEAD\n"   # noqa: E731  rehearsal: no network
         else:
             from darkfactory.board import fetch_snapshot
             from darkfactory.ops import GhOps
@@ -1061,6 +1227,8 @@ def main(argv: list[str] | None = None, *, ops: Ops | None = None, snapshot_fn: 
             verifier = make_verifier(str(Path(log_dir).parent / "verify"), git=git)
         if args.repair_attempts < 0:
             raise Refused("setup", "--repair-attempts must not be negative")
+        if args.scenario_author_attempts < 1:
+            raise Refused("setup", "--scenario-author-attempts must be at least 1")
         checker = None
         if args.check:
             import shlex
@@ -1068,6 +1236,7 @@ def main(argv: list[str] | None = None, *, ops: Ops | None = None, snapshot_fn: 
                                            timeout=int(args.timeout_minutes * 60))
         orch = Orchestrator(args.project, args.owner, ops, snapshot_fn, executor, plan, git=git,
                             repair_attempts=args.repair_attempts, checker=checker,
+                            scenario_author=not args.no_scenario_author, scenario_author_attempts=args.scenario_author_attempts,
                             max_parallel=args.max_parallel, max_slices=args.max_slices,
                             resume_interrupted=args.resume_interrupted, accept_in_review=not args.strict_done,
                             profile=args.profile, verifier=verifier, on_event=emit, dry_run=args.dry_run,

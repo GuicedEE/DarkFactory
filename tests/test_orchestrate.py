@@ -535,7 +535,7 @@ class Briefs(unittest.TestCase):
         for name, (edit, text) in cases.items():
             with self.subTest(name):
                 h = Harness(plan=load_plan(edit))
-                report = h.run()
+                report = h.run(scenario_author=False)    # the scenario author (DarkFactory#7) is on by default; see test_scenario.py
                 self.assertNotIn(A, h.started())
                 self.assertEqual(h.status(A), "Ready")
                 self.assertTrue(any(text in r for r in report.held[A]), report.held)
