@@ -10,6 +10,8 @@ Implementations
 * :class:`ClaudeExecutor`: a headless ``claude`` CLI run in print mode, in an isolated clone, with a narrow
   explicit permission allow-list. It never passes ``--dangerously-skip-permissions`` or any permission-bypass mode;
   see :func:`permission_rules` and docs/orchestrate.md for the exact flags and why.
+* :class:`~darkfactory.codex_executor.CodexExecutor`: a headless ``codex exec`` run (DarkFactory#12) with an explicit
+  sandbox mode and never the flag that skips approvals and the sandbox; imported lazily from this module.
 * :class:`CommandExecutor`: any command line, with the brief on stdin and in environment variables. For scripted
   agents and for exercising the orchestrator with real processes.
 * :class:`FakeExecutor`: a scriptable stand-in that moves the board the way a subagent would (In Review,
@@ -52,6 +54,7 @@ class RunRequest:
     allowed_paths: list[str] = field(default_factory=list)
     read_only_paths: list[str] = field(default_factory=list)   # e.g. factory/scenarios/**; never writable
     env: dict[str, str] = field(default_factory=dict)
+    route: object | None = None   # the routing decision (darkfactory.router.Route) when --routing is in force; else None
 
 
 @dataclass
@@ -240,7 +243,21 @@ DEFAULT_PROFILES = ("git", "gh", "python")
 
 _BLANKET = {"", "*", "Bash", "Bash(*)", "Bash(:*)", "Bash(**)", "Edit", "Write", "Edit(*)", "Edit(**)", "Write(*)",
             "PowerShell", "PowerShell(*)", "Read(*)"}
-BYPASS_ARGS = ("--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "bypassPermissions")
+# Claude flags and modes, then the Codex ones (DarkFactory#12): the bypass flag and its alias, the full-access sandbox
+# and --full-auto, which means approval on-failure (a failed sandboxed command may be offered an unsandboxed retry).
+BYPASS_ARGS = ("--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "bypassPermissions",
+               "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "--yolo",
+               "danger-full-access", "--full-auto")
+# Never handed to a subagent: the hosted worker's Codex key is an Actions-only secret (docs/routing.md, Secrets).
+WITHHELD_ENV = ("CODEX_API_KEY",)
+
+
+def subagent_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment of a subagent: the operator's, plus the request's, without the withheld secrets."""
+    env = {**os.environ, **(extra or {})}
+    for name in WITHHELD_ENV:
+        env.pop(name, None)
+    return env
 
 
 def _bash(prefixes: tuple[str, ...]) -> list[str]:
@@ -315,7 +332,7 @@ class ClaudeExecutor:
     def __init__(self, claude_cmd: list[str] | str | None = None, *, profiles: tuple[str, ...] = DEFAULT_PROFILES,
                  extra_allow: list[str] = (), model: str | None = None, max_budget_usd: float = 5.0,
                  timeout_s: float = 90 * 60, keep_clones: bool = False, log_dir: str | None = None,
-                 clone: bool = True):
+                 clone: bool = True, read_only: bool = False):
         if claude_cmd is None:
             found = os.environ.get("DARKFACTORY_CLAUDE") or shutil.which("claude")
             claude_cmd = [found] if found else []
@@ -323,14 +340,20 @@ class ClaudeExecutor:
         self.profiles, self.extra_allow = tuple(profiles), list(extra_allow)
         self.model, self.max_budget_usd, self.timeout_s = model, max_budget_usd, timeout_s
         self.keep_clones, self.log_dir, self.clone = keep_clones, log_dir, clone
+        # read_only (a routed ``review-readonly`` profile): Read, Glob and Grep only. No Bash, no Edit, no Write.
+        self.read_only = read_only
         self._procs = _Procs()
         permission_rules(self.profiles, extra_allow=self.extra_allow)   # validate eagerly
 
     def argv(self, req: RunRequest) -> list[str]:
-        allow, deny = permission_rules(self.profiles, req.allowed_paths, req.read_only_paths, self.extra_allow)
+        if self.read_only:
+            allow, deny = permission_rules((), (), req.read_only_paths)
+        else:
+            allow, deny = permission_rules(self.profiles, req.allowed_paths, req.read_only_paths, self.extra_allow)
+        tools = ("Read", "Glob", "Grep") if self.read_only else CLAUDE_TOOLS
         argv = [*self.claude_cmd, "-p", "--output-format", "json", "--permission-mode", "dontAsk",
                 "--permission-prompts", "none", "--no-session-persistence", "--strict-mcp-config",
-                "--tools", ",".join(CLAUDE_TOOLS), "--max-budget-usd", f"{self.max_budget_usd:g}"]
+                "--tools", ",".join(tools), "--max-budget-usd", f"{self.max_budget_usd:g}"]
         if self.model:
             argv += ["--model", self.model]
         argv += ["--allowedTools", *allow, "--disallowedTools", *deny]
@@ -361,7 +384,7 @@ class ClaudeExecutor:
         except ExecutorError as exc:
             return RunResult(ok=False, error=str(exc), elapsed_s=time.monotonic() - t0)
         details["brief_log"] = _write_log(self.log_dir, req, "brief.md", req.brief)
-        env = {**os.environ, **req.env}
+        env = subagent_env(req.env)
         try:
             code, out, err, timed_out = self._procs.run(argv, cwd=req.workdir if self.clone else None, env=env,
                                                         stdin=req.brief, timeout=self.timeout_s)
@@ -381,7 +404,14 @@ class ClaudeExecutor:
         except ValueError:
             pass
         ok = code == 0 and not timed_out and not details.get("is_error", False)
+        if not ok and not timed_out and "not logged in" in (final + "\n" + err).lower():
+            # Seen for real (docs/orchestrate.md): nothing ran. A router reads this as the provider being unavailable
+            # (reason not-logged-in), not as a failed attempt; without routing it is an ordinary failed run as before.
+            details["unavailable"] = {"reason": "not-logged-in", "detail": tail(final or err, 300)}
         kept, why = (None, "no clone") if not self.clone else finish_clone(req, ok, self.keep_clones)
+        if details.get("unavailable") and self.clone and kept:
+            _rmtree(kept)
+            kept, why = None, "removed (the run could not start, nothing ran in it)"
         details["clone"] = why
         return RunResult(ok=ok, exit_code=code, timed_out=timed_out, output=tail(final or err),
                          elapsed_s=time.monotonic() - t0, details=details, clone_kept=kept)
@@ -538,3 +568,11 @@ class FakeExecutor:
         if behaviour == "crash":
             raise SimulatedCrash(req.key)
         raise ValueError(f"unknown fake behaviour {behaviour!r}")
+
+
+def __getattr__(name: str):
+    """``from darkfactory.executor import CodexExecutor`` without a circular import (codex_executor imports this module)."""
+    if name in ("CodexExecutor", "codex_argv"):
+        from darkfactory import codex_executor
+        return getattr(codex_executor, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
