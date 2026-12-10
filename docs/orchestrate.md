@@ -9,7 +9,7 @@ It implements the [delivery protocol](https://github.com/GuicedEE/DevelopmentSui
 ```text
 python -m darkfactory.orchestrate <project> [--owner GuicedEE] [--plan plan.json]
         [--max-parallel 4] [--max-slices N] [--resume-interrupted] [--strict-done]
-        [--dry-run] [--show-briefs] [--json] [--events FILE] [--profile dark-factory|generic]
+        [--dry-run] [--show-briefs] [--verify] [--json] [--events FILE] [--profile dark-factory|generic]
         [--executor claude|command|fake] [--claude CMD] [--model M] [--max-budget-usd 5]
         [--timeout-minutes 90] [--tools git,gh,python] [--allow-rule RULE] [--keep-clones]
         [--log-dir DIR] [--snapshot FILE] [--command ARGV...]
@@ -96,7 +96,7 @@ An issue is **held** (not started, not written to) when: allowed paths are not d
 
 ## Hooks
 
-* **Verifier** (DarkFactory#5): `Orchestrator(..., verifier=callable)` or `orchestrate.main(..., verifier=callable)`. It is called once per issue that is In Review after the run, with a `VerifyContext` (`key`, `repo`, `number`, `attempt`, `base_sha`, `default_branch`, `result`, `ops`). The board is read again afterwards, so a verifier that sets Blocked stops the issue and its dependants. A verifier that raises sets Blocked with a comment. `darkfactory.verify` is not imported by the orchestrator.
+* **Verifier** (DarkFactory#5): `Orchestrator(..., verifier=callable)` or `orchestrate.main(..., verifier=callable)`. It is called once per issue that is In Review after the run, with a `VerifyContext` (`key`, `repo`, `number`, `attempt`, `base_sha`, `default_branch`, `result`, `ops`). The board is read again afterwards, so a verifier that sets Blocked stops the issue and its dependants. A verifier that raises sets Blocked with a comment, and one that sends the issue back to In Progress (what `darkfactory.verify` does on a failed row) ends as `failed`: the orchestrator sets Blocked, because an unattended run has nobody to rework it. `darkfactory.verify` is not imported by the orchestrator unless `--verify` is given. `--verify` (or `orchestrate.make_verifier(work_dir, timeout)`) adapts `verify_issue` from DarkFactory#5: it verifies the tip of the default branch, read with `git ls-remote` when the run ended, in a separate clone.
 * **Events** (DarkFactory#1): `on_event(dict)` receives `run_start`, `validated`, `pass_start`, `promote`, `dispatch`, `held`, `deferred`, `interrupted`, `foreign_in_progress`, `executor_finished`, `verified`, `verify_error`, `issue_finished`, `pass_end`, `refused` and `run_end`, each with `ts`, `project` and `pass`. `--events FILE` appends them as JSON lines. A callback that raises is reported once and then ignored; it never stops the run.
 
 ## Executors

@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 from dataclasses import replace
@@ -344,9 +345,40 @@ class Verifier(unittest.TestCase):
         self.assertNotIn(C, h.started())
 
     def test_verifier_is_optional_and_verify_module_is_not_imported(self):
-        import sys
-        Harness().run()
-        self.assertNotIn("darkfactory.verify", sys.modules)
+        code = "import sys, darkfactory.orchestrate; sys.exit('darkfactory.verify' in sys.modules)"
+        self.assertEqual(subprocess.run([sys.executable, "-c", code], cwd=str(Path(__file__).parent.parent)).returncode, 0)
+        h = Harness()
+        self.assertEqual(h.run().exit_code, 0)       # no verifier given: nothing is verified, nothing is imported
+
+    def test_verifier_that_sends_the_issue_back_to_in_progress_stops_it(self):
+        def verifier(ctx):
+            if ctx.key == A:
+                ctx.ops.set_status(ctx.repo, ctx.number, "In Progress")   # what darkfactory.verify does on a failed row
+                return "fail"
+        h = Harness()
+        report = h.run(verifier=verifier)
+        self.assertEqual(report.outcomes[A].outcome, "failed")
+        self.assertIn("verifier", report.outcomes[A].detail)
+        self.assertEqual(h.status(A), "Blocked")
+        self.assertNotIn(C, h.started())
+
+    def test_make_verifier_calls_verify_issue_at_the_tip_of_the_default_branch(self):
+        calls = []
+
+        class Receipt:
+            outcome = "pass"
+
+        def fake_verify_issue(repo, number, commit, ops, work_dir, runner=None, now=None, *, remote=None, timeout=300, keep_clone=False):
+            calls.append((repo, number, commit, str(work_dir), remote, timeout))
+            return Receipt()
+        h = Harness()
+        with mock.patch("darkfactory.verify.verify_issue", fake_verify_issue):
+            h.run(verifier=orch.make_verifier("W", 77, git=h.git))
+        self.assertEqual(len(calls), 5)
+        self.assertEqual({c[2] for c in calls}, {SHA})
+        self.assertEqual({c[3] for c in calls}, {"W"})
+        self.assertEqual({c[5] for c in calls}, {77})
+        self.assertEqual({c[4] for c in calls}, {None})     # GitHub repositories clone from their own URL
 
 
 class NoPullRequests(unittest.TestCase):

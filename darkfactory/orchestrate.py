@@ -362,11 +362,27 @@ class VerifyContext:
     attempt: int
     base_sha: str
     default_branch: str
+    clone_url: str
     result: RunResult
     ops: Ops
 
 
 Verifier = Callable[[VerifyContext], object]
+
+
+def make_verifier(work_dir: str | None = None, timeout: int = 300, git: GitFn = run_git) -> Verifier:
+    """Adapter that runs ``darkfactory.verify.verify_issue`` (DarkFactory#5) after each In Review issue.
+
+    The pushed commit is the tip of the default branch when the run ended (``git ls-remote``, read-only). The verifier
+    clones separately, posts one receipt and may move the status (fail: In Progress, blocked: Blocked); the
+    orchestrator reads the board again afterwards. ``darkfactory.verify`` is imported only when the hook first runs."""
+    def verify(ctx: VerifyContext):
+        from darkfactory.verify import verify_issue   # imported lazily: the orchestrator does not depend on it
+        _, tip = resolve_base(git, ctx.clone_url)
+        directory = Path(work_dir) if work_dir else Path(tempfile.gettempdir()) / "darkfactory-verify"
+        remote = None if ctx.clone_url.startswith("https://github.com/") else ctx.clone_url
+        return verify_issue(ctx.repo, ctx.number, tip, ctx.ops, directory, remote=remote, timeout=timeout).outcome
+    return verify
 
 
 def _now() -> str:
@@ -659,10 +675,11 @@ class Orchestrator:
         self._remember(snap)
         status = snap.by_key()[c.key].status
         verified = None
+        verifier_moved = None
         if status == IN_REVIEW and self.verifier:
             try:
                 verified = self.verifier(VerifyContext(c.key, it.repo, it.number, c.attempt, c.base_sha,
-                                                       c.default_branch, result, self.ops))
+                                                       c.default_branch, c.clone_url, result, self.ops))
                 self._event("verified", issue=c.key, result=repr(verified))
             except Exception as exc:
                 reason = f"the verifier raised {exc!r}"
@@ -675,6 +692,8 @@ class Orchestrator:
             snap = self._fetch()
             self._remember(snap)
             status = snap.by_key()[c.key].status   # a verifier may move the status
+            if status not in (IN_REVIEW, DONE, BLOCKED):
+                verifier_moved = status
         if status in (IN_REVIEW, DONE):
             detail = "" if result.ok else f"status {status} although the run exited {result.exit_code}"
             outcome = IssueOutcome(c.key, c.attempt, "review" if status == IN_REVIEW else "done", detail,
@@ -682,7 +701,9 @@ class Orchestrator:
         elif status == BLOCKED:
             outcome = IssueOutcome(c.key, c.attempt, "blocked", "the subagent stopped at Blocked", result.elapsed_s)
         else:
-            if result.error:
+            if verifier_moved:
+                reason = f"the verifier ({verified!r}) moved the status from In Review to {verifier_moved}"
+            elif result.error:
                 reason = result.error
             elif result.timed_out:
                 reason = f"the run timed out after {result.elapsed_s:.0f}s"
@@ -847,6 +868,7 @@ def main(argv: list[str] | None = None, *, ops: Ops | None = None, snapshot_fn: 
     ap.add_argument("--resume-interrupted", action="store_true", help="start again an In Progress issue whose run never ended, as attempt k+1")
     ap.add_argument("--strict-done", action="store_true", help="dependants wait for Done, not just In Review (a single run then stops after one slice)")
     ap.add_argument("--dry-run", action="store_true", help="validate and show what would be dispatched; write nothing, start nothing")
+    ap.add_argument("--verify", action="store_true", help="run darkfactory.verify (DarkFactory#5) on each issue that reaches In Review")
     ap.add_argument("--show-briefs", action="store_true", help="print each brief that would be or is sent")
     ap.add_argument("--profile", default="dark-factory", choices=["dark-factory", "generic"])
     ap.add_argument("--json", action="store_true", help="print the final report as JSON")
@@ -920,6 +942,8 @@ def main(argv: list[str] | None = None, *, ops: Ops | None = None, snapshot_fn: 
             if on_event:
                 on_event(ev)
 
+        if args.verify and verifier is None:
+            verifier = make_verifier(str(Path(log_dir).parent / "verify"), git=git)
         orch = Orchestrator(args.project, args.owner, ops, snapshot_fn, executor, plan, git=git,
                             max_parallel=args.max_parallel, max_slices=args.max_slices,
                             resume_interrupted=args.resume_interrupted, accept_in_review=not args.strict_done,
