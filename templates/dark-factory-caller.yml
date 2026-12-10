@@ -1,0 +1,44 @@
+# Copy this file to .github/workflows/dark-factory.yml in the repository that hosts the routing policy (docs/actions.md).
+# Replace BOARD and, in production, pin the reusable workflow to a commit SHA instead of master.
+name: Dark Factory
+
+on:
+  issues:
+    types: [opened, edited, labeled, reopened, closed]
+  schedule:
+    # A Projects v2 status change (an issue moved to Ready) starts no workflow, so the board is polled.
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Print the queue and the chosen provider and model; change nothing.
+        type: boolean
+        default: true
+
+# Least privilege for the calling workflow. The reusable workflow asks the GitHub App for its own token.
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  drive:
+    # Only issues that carry the dark-factory label start a run from an issue event; the poll and manual runs always do.
+    if: github.event_name != 'issues' || contains(github.event.issue.labels.*.name, 'dark-factory')
+    # The reusable workflow holds the single concurrency group for the board. Do not add a `concurrency:` here: a caller
+    # and a called workflow that share a group name deadlock.
+    uses: GuicedEE/DarkFactory/.github/workflows/drive-board.yml@master
+    with:
+      board: 13
+      board-owner: GuicedEE
+      routing-policy: factory/routing.json
+      plan: factory/plan.json
+      # A scheduled run and an issue event are real runs; only a manual dispatch can be a dry run.
+      dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+      runner-labels: '["ubuntu-latest"]'
+      max-issues: 1
+      max-slices: 1
+      # tracking-issue: "1"   # an issue number here receives the Blocked comment when a secret or tool is missing
+    secrets:
+      DARK_FACTORY_APP_ID: ${{ secrets.DARK_FACTORY_APP_ID }}
+      DARK_FACTORY_APP_PRIVATE_KEY: ${{ secrets.DARK_FACTORY_APP_PRIVATE_KEY }}
+      CODEX_API_KEY: ${{ secrets.CODEX_API_KEY }}

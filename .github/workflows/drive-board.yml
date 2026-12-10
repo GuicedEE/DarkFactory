@@ -1,0 +1,248 @@
+# Reusable workflow: let GitHub issues and a board poll drive the Dark Factory orchestrator (DarkFactory#13).
+# Documentation: docs/actions.md. Callers copy templates/dark-factory-caller.yml.
+#
+# What it never does: open a pull request, use a personal token, or pass a sandbox or approval bypass flag. It pushes and
+# comments as the GitHub App whose installation token it mints; the Codex key reaches only the `executor` step.
+# The logic lives in darkfactory/actions.py (unit-tested), not in this file.
+name: Dark Factory drive board
+
+on:
+  workflow_call:
+    inputs:
+      board:
+        description: Project (board) number.
+        type: number
+        required: true
+      board-owner:
+        description: Organisation or user that owns the board.
+        type: string
+        default: GuicedEE
+      routing-policy:
+        description: Path of the routing policy JSON in the calling repository (docs/routing.md). It names the sandbox mode.
+        type: string
+        default: factory/routing.json
+      plan:
+        description: Optional path of the operator plan JSON in the calling repository (docs/orchestrate.md). Issues without allowed paths are held.
+        type: string
+        default: ""
+      dry-run:
+        description: Print the queue and the chosen provider and model and change nothing.
+        type: boolean
+        default: false
+      runner-labels:
+        description: JSON array of runner labels for runs-on.
+        type: string
+        default: '["ubuntu-latest"]'
+      max-issues:
+        description: Most issues worked at once (orchestrate --max-parallel).
+        type: number
+        default: 1
+      max-slices:
+        description: Most passes per run (orchestrate --max-slices). One keeps a run short; the next event or poll continues.
+        type: number
+        default: 1
+      tracking-issue:
+        description: Optional issue number in the calling repository that receives the Blocked comment when a tool or secret is missing.
+        type: string
+        default: ""
+      darkfactory-repository:
+        description: Repository that holds the darkfactory package.
+        type: string
+        default: GuicedEE/DarkFactory
+      darkfactory-ref:
+        description: Pinned ref (tag or commit SHA) of the darkfactory package. Pin a commit SHA in production.
+        type: string
+        default: master
+      codex-version:
+        description: npm version or tag of @openai/codex to install.
+        type: string
+        default: latest
+      relax-userns-restriction:
+        description: Set kernel.apparmor_restrict_unprivileged_userns=0 on the runner so bubblewrap can start (maintainer decision, docs/actions.md).
+        type: boolean
+        default: false
+      timeout-minutes:
+        description: Job timeout. An installation token lasts one hour.
+        type: number
+        default: 55
+    secrets:
+      DARK_FACTORY_APP_ID:
+        description: App ID of the GitHub App that acts for the factory.
+        required: false
+      DARK_FACTORY_APP_PRIVATE_KEY:
+        description: Private key (PEM) of that App.
+        required: false
+      CODEX_API_KEY:
+        description: OpenAI API key for the Codex executor. Only the executor step receives it.
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  drive:
+    runs-on: ${{ fromJSON(inputs.runner-labels) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: dark-factory-board-${{ inputs.board-owner }}-${{ inputs.board }}
+      cancel-in-progress: false
+    env:
+      DF_BOARD: ${{ inputs.board }}
+      DF_BOARD_OWNER: ${{ inputs.board-owner }}
+      DF_DRY_RUN: ${{ inputs.dry-run }}
+      DF_TRACKING_ISSUE: ${{ inputs.tracking-issue }}
+      DF_REPOSITORY: ${{ github.repository }}
+      DF_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Check out DarkFactory
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ inputs.darkfactory-repository }}
+          ref: ${{ inputs.darkfactory-ref }}
+          path: .darkfactory
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Preflight inputs, App secrets and tools
+        id: pre
+        working-directory: .darkfactory
+        env:
+          # Presence flags only: the secret values never reach this step.
+          DF_HAS_APP_ID: ${{ secrets.DARK_FACTORY_APP_ID != '' }}
+          DF_HAS_APP_KEY: ${{ secrets.DARK_FACTORY_APP_PRIVATE_KEY != '' }}
+          # The workflow's own token, used only to post the Blocked comment before the App token exists.
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m darkfactory.actions preflight --stage pre || [ $? -eq 3 ]
+
+      - name: Mint the GitHub App installation token
+        id: app
+        if: env.DF_BLOCKED != 'true'
+        # Pin to a commit SHA in an adopting repository (docs/actions.md): v3.4.0 is f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc.
+        uses: actions/create-github-app-token@v3.4.0
+        with:
+          app-id: ${{ secrets.DARK_FACTORY_APP_ID }}
+          private-key: ${{ secrets.DARK_FACTORY_APP_PRIVATE_KEY }}
+          owner: ${{ inputs.board-owner }}
+          permission-contents: write
+          permission-issues: write
+          permission-metadata: read
+          permission-organization-projects: write
+
+      - name: Use the App as the gh and git identity
+        if: env.DF_BLOCKED != 'true'
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          # The token is stored for gh (and, through the credential helper, for git) rather than exported as GH_TOKEN:
+          # Codex strips variables named *TOKEN* from the commands it runs, so an exported token would not reach git or gh there.
+          printf '%s' "$APP_TOKEN" | gh auth login --hostname github.com --with-token
+          gh auth setup-git --hostname github.com
+          bot_id="$(gh api "/users/${APP_SLUG}%5Bbot%5D" --jq .id)"
+          git config --global user.name "${APP_SLUG}[bot]"
+          git config --global user.email "${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com"
+          echo "git and gh act as ${APP_SLUG}[bot]"
+
+      - name: Check out the calling repository
+        if: env.DF_BLOCKED != 'true'
+        uses: actions/checkout@v7.0.1
+        with:
+          path: target
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
+
+      - name: Install the Codex CLI
+        if: env.DF_BLOCKED != 'true'
+        env:
+          CODEX_VERSION: ${{ inputs.codex-version }}
+        run: |
+          set -euo pipefail
+          npm install --global "@openai/codex@${CODEX_VERSION}"
+          codex --version
+
+      - name: Install bubblewrap
+        if: env.DF_BLOCKED != 'true'
+        run: |
+          set -euo pipefail
+          command -v bwrap >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends bubblewrap; }
+          bwrap --version
+
+      - name: Allow unprivileged user namespaces (maintainer decision)
+        if: env.DF_BLOCKED != 'true' && inputs.relax-userns-restriction
+        run: |
+          set -euo pipefail
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          else
+            echo "no apparmor_restrict_unprivileged_userns switch on this kernel; nothing to change"
+          fi
+
+      - name: Preflight the Codex CLI and the policy files
+        if: env.DF_BLOCKED != 'true'
+        working-directory: .darkfactory
+        env:
+          DF_ROUTING_PATH: ${{ github.workspace }}/target/${{ inputs.routing-policy }}
+          DF_PLAN_PATH: ${{ inputs.plan != '' && format('{0}/target/{1}', github.workspace, inputs.plan) || '' }}
+        run: python3 -m darkfactory.actions preflight --stage tools || [ $? -eq 3 ]
+
+      - name: Codex sandbox self-test
+        if: env.DF_BLOCKED != 'true'
+        working-directory: .darkfactory
+        run: python3 -m darkfactory.actions sandbox-selftest || [ $? -eq 3 ]
+
+      - name: Print the queue (read-only)
+        if: env.DF_BLOCKED != 'true'
+        working-directory: .darkfactory
+        run: |
+          set -euo pipefail
+          python3 -m darkfactory.queue "$DF_BOARD" --owner "$DF_BOARD_OWNER" | tee queue.txt
+          { echo '## Queue'; echo; echo '```text'; cat queue.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run the orchestrator
+        id: executor
+        if: env.DF_BLOCKED != 'true'
+        working-directory: .darkfactory
+        env:
+          CODEX_API_KEY: ${{ secrets.CODEX_API_KEY }}
+          DF_ROUTING_PATH: ${{ github.workspace }}/target/${{ inputs.routing-policy }}
+          DF_PLAN_PATH: ${{ inputs.plan != '' && format('{0}/target/{1}', github.workspace, inputs.plan) || '' }}
+          DF_MAX_ISSUES: ${{ inputs.max-issues }}
+          DF_MAX_SLICES: ${{ inputs.max-slices }}
+        run: |
+          set -uo pipefail
+          rc=0
+          python3 -m darkfactory.actions preflight --stage executor || rc=$?
+          if [ "$rc" -eq 3 ]; then exit 0; fi
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          # The key is handed to the Codex login and to nothing else: the orchestrator withholds it from every subagent.
+          printenv CODEX_API_KEY | codex login --with-api-key
+          args=("$DF_BOARD" --owner "$DF_BOARD_OWNER" --routing "$DF_ROUTING_PATH" --max-parallel "$DF_MAX_ISSUES" --max-slices "$DF_MAX_SLICES" --log-dir "$RUNNER_TEMP/darkfactory-logs")
+          if [ -n "$DF_PLAN_PATH" ]; then args+=(--plan "$DF_PLAN_PATH"); fi
+          if [ "$DF_DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          # The sandbox mode is the explicit one the routing policy names (-s read-only or workspace-write).
+          rc=0
+          python3 -m darkfactory.orchestrate "${args[@]}" || rc=$?
+          case "$rc" in
+            0) echo "orchestrator finished" ;;
+            1) echo "::warning title=Dark Factory::something needs the maintainer (a Blocked, failed or held issue); see the log" ;;
+            *) echo "::error title=Dark Factory::the orchestrator exited $rc (2 means it refused to start)"; exit "$rc" ;;
+          esac
+
+      - name: Remove stored logins
+        if: always()
+        run: |
+          codex logout || true
+          gh auth logout --hostname github.com || true

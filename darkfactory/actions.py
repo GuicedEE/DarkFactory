@@ -1,0 +1,365 @@
+"""Helpers for the reusable GitHub Actions workflow (DarkFactory#13, docs/actions.md).
+
+The workflow YAML only wires steps together; the logic that decides things lives here so it can be unit-tested:
+
+* :func:`preflight` names every missing tool, secret, input and file for one stage of the job, as :class:`Problem` values.
+* :func:`render_blocked_comment` renders the Blocked-style comment (Attempted, Stopped by, Needed) for a set of problems.
+* :func:`report` turns problems into a step summary, annotations, a ``DF_BLOCKED`` marker for later steps and, when a
+  tracking issue is configured, one Blocked comment (never repeated for the same problems).
+* :func:`sandbox_selftest` runs a minimal bubblewrap command and records the exact command, exit code and output.
+* :func:`check_workflow` and :func:`check_caller` check the invariants of the workflow files from their text.
+
+No secret value is ever read, printed or written here: a secret is passed in as a presence flag (``DF_HAS_*``) or, in
+the executor step that already holds it, checked for being non-empty. Python 3.11+, standard library only.
+
+Command line (run from a DarkFactory checkout)::
+
+    python -m darkfactory.actions preflight --stage pre|tools|executor     exit 0 ok, 3 blocked (reported), 2 bad use
+    python -m darkfactory.actions sandbox-selftest                         exit 0 ok or informational, 3 blocked
+    python -m darkfactory.actions check FILE [--caller]                    exit 0 ok, 1 violations
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from typing import Callable, Mapping
+
+from darkfactory.executor import BYPASS_ARGS
+
+BLOCKED_EXIT = 3
+STAGES = ("pre", "tools", "executor")
+# Every secret the workflow may name. Anything else, or `secrets: inherit`, is refused by check_workflow/check_caller.
+APP_SECRETS = {"DARK_FACTORY_APP_ID": "DF_HAS_APP_ID", "DARK_FACTORY_APP_PRIVATE_KEY": "DF_HAS_APP_KEY"}
+ALLOWED_SECRETS = ("DARK_FACTORY_APP_ID", "DARK_FACTORY_APP_PRIVATE_KEY", "CODEX_API_KEY", "GITHUB_TOKEN")
+TOOLS_PRE = ("git", "gh", "node", "npm")
+TOOLS_AFTER_INSTALL = ("codex", "bwrap")
+EXECUTOR_SECRET = "CODEX_API_KEY"
+MARKER = "dark-factory:actions-blocked"
+# Strings that must never appear in a workflow file: the bypass flags of executor.BYPASS_ARGS plus the other spellings.
+FORBIDDEN_STRINGS = tuple(dict.fromkeys((*BYPASS_ARGS, "--dangerously", "--yolo", "--full-auto", "danger-full-access",
+                                         "bypassPermissions", "gh pr create", "gh pr merge", "hub pull-request")))
+
+# The exact command that is tried. These are the namespaces Codex's bubblewrap sandbox needs; --unshare-net is the one
+# whose loopback set-up fails with "RTM_NEWADDR: Operation not permitted" on a runner that restricts user namespaces.
+SELFTEST_ARGV = ["bwrap", "--unshare-user", "--unshare-pid", "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev",
+                 "--proc", "/proc", "true"]
+USERNS_SYSCTL = "kernel.apparmor_restrict_unprivileged_userns"
+
+
+@dataclass(frozen=True)
+class Problem:
+    """One thing that stops the job. ``kind`` is tool, secret, input, file or sandbox; ``name`` is what to fix."""
+    kind: str
+    name: str
+    detail: str
+
+    def line(self) -> str:
+        return f"{self.kind} `{self.name}`: {self.detail}"
+
+
+def _truthy(value: str | None) -> bool:
+    return (value or "").strip().lower() == "true"
+
+
+def preflight(env: Mapping[str, str], which: Callable[[str], str | None] = shutil.which, stage: str = "pre",
+              exists: Callable[[str], bool] = os.path.exists) -> list[Problem]:
+    """The problems of one stage, in a stable order; an empty list means the stage may continue.
+
+    ``pre`` (before the App token is minted): inputs, the two App secrets as ``DF_HAS_APP_ID``/``DF_HAS_APP_KEY`` flags
+    that say ``true`` when the secret is set, and the tools every hosted runner has (git, gh, node, npm).
+    ``tools`` (after the Codex CLI and bubblewrap are installed): codex and bwrap on PATH, and the routing policy and plan
+    files named by ``DF_ROUTING_PATH`` and ``DF_PLAN_PATH`` (the plan is optional).
+    ``executor`` (inside the one step that holds the key): ``CODEX_API_KEY`` is set and not blank. Only whether it is
+    set is looked at; the value is not printed or returned.
+    """
+    if stage not in STAGES:
+        raise ValueError(f"unknown stage {stage!r}; use one of {', '.join(STAGES)}")
+    problems: list[Problem] = []
+    if stage == "pre":
+        if not (env.get("DF_BOARD") or "").strip().isdigit():
+            problems.append(Problem("input", "board", "the project number must be a positive integer"))
+        if not (env.get("DF_BOARD_OWNER") or "").strip():
+            problems.append(Problem("input", "board-owner", "the organisation or user that owns the board is empty"))
+        for secret, flag in APP_SECRETS.items():
+            if not _truthy(env.get(flag)):
+                problems.append(Problem("secret", secret, "not set for this workflow; the GitHub App installation token cannot be minted without it"))
+        for tool in TOOLS_PRE:
+            if not which(tool):
+                problems.append(Problem("tool", tool, "not found on PATH"))
+    elif stage == "tools":
+        for tool in TOOLS_AFTER_INSTALL:
+            if not which(tool):
+                problems.append(Problem("tool", tool, "not found on PATH after the install step"))
+        routing = (env.get("DF_ROUTING_PATH") or "").strip()
+        if not routing:
+            problems.append(Problem("input", "routing-policy", "no routing policy path given"))
+        elif not exists(routing):
+            problems.append(Problem("file", routing, "the routing policy file does not exist in the checked out repository"))
+        plan = (env.get("DF_PLAN_PATH") or "").strip()
+        if plan and not exists(plan):
+            problems.append(Problem("file", plan, "the plan file does not exist in the checked out repository"))
+    else:
+        if not (env.get(EXECUTOR_SECRET) or "").strip():
+            problems.append(Problem("secret", EXECUTOR_SECRET, "not set for this workflow; the Codex executor cannot log in without it"))
+    return problems
+
+
+def render_blocked_comment(problems: list[Problem], *, board: str | int = "", stage: str = "pre", run_url: str = "",
+                           repository: str = "") -> str:
+    """The Blocked-style comment (Attempted, Stopped by, Needed), with a marker so it is posted once per problem set."""
+    names = ",".join(sorted(p.name for p in problems))
+    lines = [f"<!-- {MARKER} board={board} problems={names} -->", "Blocked: the Dark Factory workflow stopped before it started any work.", "",
+             "**Attempted:** the reusable `drive-board` workflow started"
+             + (f" for board {board}" if board != "" else "") + (f" in {repository}" if repository else "")
+             + f" and ran its `{stage}` preflight.", "", "**Stopped by:**"]
+    lines += [f"- {p.line()}" for p in problems]
+    lines += ["", "**Needed (maintainer):** create or correct the items above; the workflow never creates secrets, variables or "
+              "permissions itself. See docs/actions.md in GuicedEE/DarkFactory for the exact names and where they go."]
+    if run_url:
+        lines += ["", f"Run: {run_url}"]
+    lines += ["", "The next event or poll picks the work up again once this is fixed. Nothing was changed on the board."]
+    return "\n".join(lines)
+
+
+def _run_gh(args: list[str]) -> str:
+    r = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL)
+    if r.returncode:
+        raise RuntimeError(f"gh {' '.join(args[:3])} failed: {r.stderr.strip()[:200]}")
+    return r.stdout
+
+
+def _append(path: str | None, text: str) -> None:
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(text)
+
+
+def report(problems: list[Problem], env: Mapping[str, str], *, stage: str, gh: Callable[[list[str]], str] = _run_gh,
+           out: Callable[[str], None] = print) -> int:
+    """Report ``problems`` and return the exit code: 0 for none, :data:`BLOCKED_EXIT` for a reported block.
+
+    A block is not a failure: it writes the step summary, an error annotation per problem, ``ok=false`` to
+    ``GITHUB_OUTPUT`` and ``DF_BLOCKED=true`` to ``GITHUB_ENV`` so later steps are skipped, and posts one Blocked comment
+    on ``DF_TRACKING_ISSUE`` in ``DF_REPOSITORY`` when both are set. The same comment is not posted twice. A failure to
+    comment is a warning, never an error."""
+    _append(env.get("GITHUB_OUTPUT"), f"ok={'false' if problems else 'true'}\n")
+    if not problems:
+        out(f"preflight {stage}: ok")
+        return 0
+    for p in problems:
+        out(f"::error title=Dark Factory blocked ({stage})::{p.line()}")
+    run_url = env.get("DF_RUN_URL", "")
+    board = env.get("DF_BOARD", "")
+    body = render_blocked_comment(problems, board=board, stage=stage, run_url=run_url, repository=env.get("DF_REPOSITORY", ""))
+    _append(env.get("GITHUB_STEP_SUMMARY"), "## Dark Factory is blocked\n\n" + body.split("\n", 1)[1] + "\n")
+    _append(env.get("GITHUB_ENV"), "DF_BLOCKED=true\n")
+    repo, issue = (env.get("DF_REPOSITORY") or "").strip(), (env.get("DF_TRACKING_ISSUE") or "").strip()
+    if repo and issue.isdigit():
+        marker = body.split("\n", 1)[0]
+        try:
+            if marker in gh(["issue", "view", issue, "--repo", repo, "--json", "comments", "--jq", ".comments[].body"]):
+                out(f"a Blocked comment for these problems is already on {repo}#{issue}; not posting another")
+            else:
+                gh(["issue", "comment", issue, "--repo", repo, "--body", body])
+                out(f"posted a Blocked comment on {repo}#{issue}")
+        except (RuntimeError, OSError) as exc:
+            out(f"::warning title=Dark Factory::could not post the Blocked comment on {repo}#{issue}: {exc}")
+    else:
+        out("no tracking issue configured; the problems are in the step summary only")
+    return BLOCKED_EXIT
+
+
+# -- sandbox self-test --------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class SelfTest:
+    ok: bool
+    argv: list[str]
+    returncode: int | None
+    output: str
+    facts: dict[str, str]
+
+    def render(self) -> str:
+        lines = ["Command: " + " ".join(self.argv),
+                 "Exit code: " + ("not run" if self.returncode is None else str(self.returncode)),
+                 "Output: " + (self.output.strip() or "(none)")]
+        lines += [f"{k}: {v}" for k, v in self.facts.items()]
+        lines.append("Result: " + ("bubblewrap can create the namespaces Codex needs" if self.ok else "bubblewrap FAILED"))
+        return "\n".join(lines)
+
+
+def _read(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return "unavailable"
+
+
+def sandbox_facts(read: Callable[[str], str] = _read) -> dict[str, str]:
+    """Facts that explain a result: the OS, the kernel and the AppArmor user-namespace switch."""
+    os_release = read("/etc/os-release")
+    m = re.search(r'^PRETTY_NAME="?([^"\n]*)"?', os_release, re.M)
+    return {"OS": m.group(1) if m else os_release, "Kernel": read("/proc/sys/kernel/osrelease"),
+            USERNS_SYSCTL: read("/proc/sys/" + USERNS_SYSCTL.replace(".", "/"))}
+
+
+def sandbox_selftest(run: Callable[..., "subprocess.CompletedProcess[str]"] = subprocess.run,
+                     which: Callable[[str], str | None] = shutil.which, facts: Callable[[], dict[str, str]] = sandbox_facts) -> SelfTest:
+    """Run the smallest bubblewrap command that needs what the Codex sandbox needs and record exactly what happened."""
+    info = facts()
+    if not which("bwrap"):
+        return SelfTest(False, list(SELFTEST_ARGV), None, "bwrap is not on PATH", info)
+    try:
+        r = run(SELFTEST_ARGV, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+                stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return SelfTest(False, list(SELFTEST_ARGV), None, f"{type(exc).__name__}: {exc}", info)
+    return SelfTest(r.returncode == 0, list(SELFTEST_ARGV), r.returncode, (r.stdout or "") + (r.stderr or ""), info)
+
+
+def selftest_problem(result: SelfTest) -> Problem:
+    return Problem("sandbox", "bubblewrap",
+                   "the Codex sandbox cannot start on this runner: "
+                   + (result.output.strip().splitlines() or ["no output"])[-1][:200]
+                   + f". Maintainer decision: set `relax-userns-restriction: true` on the workflow call (it runs `sudo sysctl -w {USERNS_SYSCTL}=0` "
+                     "on the ephemeral runner) or use a runner image that allows unprivileged user namespaces. No work was started.")
+
+
+# -- workflow invariants -------------------------------------------------------------------------------------------------
+
+def _steps(text: str) -> tuple[str, list[str]]:
+    """(the text before ``steps:``, one text block per step) for a workflow with a single ``steps:`` list."""
+    lines = text.splitlines()
+    try:
+        start = next(i for i, l in enumerate(lines) if re.match(r"^\s{4}steps:\s*$", l))
+    except StopIteration:
+        return text, []
+    head, blocks, current = "\n".join(lines[:start]), [], []
+    for l in lines[start + 1:]:
+        if re.match(r"^\s{6}-\s", l):
+            if current:
+                blocks.append("\n".join(current))
+            current = [l]
+        elif current:
+            current.append(l)
+    if current:
+        blocks.append("\n".join(current))
+    return head, blocks
+
+
+def _common(text: str) -> list[str]:
+    bad: list[str] = []
+    for forbidden in FORBIDDEN_STRINGS:
+        if forbidden in text:
+            bad.append(f"contains forbidden string {forbidden!r}")
+    if re.search(r"^\s*pull_request(_target)?\s*:", text, re.M) or re.search(r"\bon:\s*\[?[^\n]*\bpull_request", text):
+        bad.append("has a pull_request trigger")
+    if re.search(r"^\s*secrets:\s*inherit\s*$", text, re.M):
+        bad.append("uses `secrets: inherit`; name each secret")
+    for name in sorted(set(re.findall(r"secrets\.([A-Za-z0-9_]+)", text))):
+        if name not in ALLOWED_SECRETS:
+            bad.append(f"references secret {name}, which is not one of {', '.join(ALLOWED_SECRETS)}")
+    if not re.search(r"^permissions:\s*$", text, re.M) and not re.search(r"^\s+permissions:\s*$", text, re.M):
+        bad.append("declares no `permissions:`")
+    if re.search(r"^\s+permissions:\s*write-all", text, re.M):
+        bad.append("grants write-all permissions")
+    return bad
+
+
+def check_workflow(text: str) -> list[str]:
+    """Violations of the reusable workflow's invariants (empty list: none). Text checks only, no YAML parser needed."""
+    bad = _common(text)
+    if not re.search(r"^\s*workflow_call:\s*$", text, re.M):
+        bad.append("is not a `workflow_call` workflow")
+    groups = re.findall(r"^\s*group:\s*(.+)$", text, re.M)
+    if len(re.findall(r"^\s*concurrency:", text, re.M)) != 1 or len(groups) != 1:
+        bad.append("must have exactly one `concurrency:` with one `group:`")
+    elif "inputs.board" not in groups[0]:
+        bad.append("the concurrency group is not keyed by the board input")
+    if not re.search(r"^\s*cancel-in-progress:\s*false\s*$", text, re.M):
+        bad.append("concurrency must set `cancel-in-progress: false`")
+    if re.search(r"^\s*cancel-in-progress:\s*(?!false\b)\S", text, re.M):
+        bad.append("concurrency cancels runs in progress")
+    head, steps = _steps(text)
+    if not steps:
+        bad.append("has no steps")
+    holders = [s for s in steps if EXECUTOR_SECRET in s]
+    if len(holders) != 1:
+        bad.append(f"{EXECUTOR_SECRET} must appear in exactly one step (found {len(holders)})")
+    elif not re.search(r"^\s{8}id:\s*executor\s*$", holders[0], re.M):
+        bad.append(f"{EXECUTOR_SECRET} appears in a step other than the one with `id: executor`")
+    elif not re.search(rf"^\s{{10}}{EXECUTOR_SECRET}:\s*\$\{{\{{\s*secrets\.{EXECUTOR_SECRET}\s*\}}\}}\s*$", holders[0], re.M):
+        bad.append(f"the executor step does not pass {EXECUTOR_SECRET} in its own `env:`")
+    for line in head.splitlines():
+        if EXECUTOR_SECRET in line and not re.match(rf"^\s{{6}}{EXECUTOR_SECRET}:\s*$", line):
+            bad.append(f"{EXECUTOR_SECRET} is used outside the workflow_call declaration and the executor step: {line.strip()}")
+    for s in steps:
+        for use in re.findall(r"^\s+(?:-\s+)?uses:\s*(\S+)", s, re.M):
+            if not use.startswith("./") and not re.search(r"@(v?\d+(\.\d+)*|[0-9a-f]{40})$", use):
+                bad.append(f"action {use} is not pinned to a version tag or a commit")
+    return bad
+
+
+def check_caller(text: str) -> list[str]:
+    """Violations of the caller template's invariants."""
+    bad = _common(text)
+    for needed in ("issues:", "schedule:", "workflow_dispatch:"):
+        if not re.search(rf"^\s*{needed}", text, re.M):
+            bad.append(f"has no `{needed}` trigger")
+    for event in ("opened", "edited", "labeled", "reopened", "closed"):
+        if not re.search(rf"\b{event}\b", text):
+            bad.append(f"does not handle the issue event {event!r}")
+    if not re.search(r"^\s*-\s*cron:\s*['\"]?\S", text, re.M):
+        bad.append("has no cron schedule")
+    if not re.search(r"uses:\s*\S*drive-board\.yml@\S+", text):
+        bad.append("does not call drive-board.yml at a ref")
+    if re.search(r"^\s*concurrency:", text, re.M):
+        bad.append("sets its own `concurrency:` (the reusable workflow owns the one group per board; a second group of the "
+                   "same name deadlocks)")
+    return bad
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m darkfactory.actions", description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    pf = sub.add_parser("preflight", help="report missing tools, secrets, inputs and files by name")
+    pf.add_argument("--stage", choices=STAGES, required=True)
+    sub.add_parser("sandbox-selftest", help="try the bubblewrap command the Codex sandbox needs and print the exact result")
+    ck = sub.add_parser("check", help="check a workflow file's invariants")
+    ck.add_argument("file")
+    ck.add_argument("--caller", action="store_true", help="the file is the caller template")
+    args = ap.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
+    if args.cmd == "preflight":
+        return report(preflight(os.environ, stage=args.stage), os.environ, stage=args.stage)
+    if args.cmd == "sandbox-selftest":
+        result = sandbox_selftest()
+        print(result.render())
+        _append(os.environ.get("GITHUB_STEP_SUMMARY"), "## Codex sandbox self-test\n\n```text\n" + result.render() + "\n```\n")
+        if result.ok:
+            _append(os.environ.get("GITHUB_OUTPUT"), "ok=true\n")
+            return 0
+        if _truthy(os.environ.get("DF_DRY_RUN")):
+            print("::warning title=Dark Factory::the sandbox self-test failed; this is a dry run, so it only reports it")
+            return 0
+        return report([selftest_problem(result)], os.environ, stage="sandbox")
+    with open(args.file, encoding="utf-8") as fh:
+        text = fh.read()
+    violations = (check_caller if args.caller else check_workflow)(text)
+    for v in violations:
+        print(f"{args.file}: {v}")
+    return 1 if violations else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
