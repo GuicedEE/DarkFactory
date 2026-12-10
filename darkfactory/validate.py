@@ -239,16 +239,20 @@ def _body_findings(item: Item, profile: Profile) -> list[Finding]:
     return out
 
 
-def _is_open_blocker(blocker: Item) -> bool:
-    return blocker.state != "CLOSED"
+def _blocker_state(item: Item, key: str, by_key: dict[str, Item]) -> str | None:
+    """OPEN or CLOSED for a native blocker, or None when the snapshot does not say (an off-board blocker read
+    by a producer that does not fill ``blocker_states``)."""
+    state = item.blocker_states.get(key)
+    if state is None and key in by_key:
+        state = by_key[key].state
+    return state
 
 
 def _status_findings(item: Item, by_key: dict[str, Item]) -> list[Finding]:
-    """Warnings only. A blocker that is not on this board has an unknown state, so it neither proves nor
-    disproves that the item is blocked."""
-    known = [by_key[k] for k in item.blocked_by if k in by_key]
-    unknown = [k for k in item.blocked_by if k not in by_key]
-    open_blockers = [b.key for b in known if _is_open_blocker(b)]
+    """Warnings only. A blocker whose state is unknown neither proves nor disproves that the item is blocked."""
+    states = {k: _blocker_state(item, k, by_key) for k in item.blocked_by}
+    open_blockers = [k for k, st in states.items() if st is not None and st != "CLOSED"]
+    unknown = [k for k, st in states.items() if st is None]
     out: list[Finding] = []
     if item.status == "Blocked" and not open_blockers and not unknown:
         why = "has no native blocker" if not item.blocked_by else "has only closed native blockers"

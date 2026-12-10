@@ -66,7 +66,7 @@ An item is checked when it is open, not archived and its Status is not Done or N
 Notes:
 
 - **Native links decide.** The body is compared to the native blockers, never the other way round. Prerequisite links are read as issue or pull request URLs, `owner/repo#n` and bare `#n` (same repository). The text of a markdown link such as `[BOM #10](url)` is ignored.
-- **Blockers off the board.** A blocker that is not an item on the snapshot has an unknown state. It takes part in `blockers-mismatch` but proves nothing for the two status warnings, and it has no forecast to compare with. A blocker is open when its `state` is not `CLOSED`.
+- **Blocker state.** A blocker is open when its state is not `CLOSED`. The state comes from `Item.blocker_states` (filled by `darkfactory.board.fetch_snapshot` for every blocker, including those off the board), else from the blocker's own item on the board. A blocker whose state is unknown proves nothing for the two status warnings. A blocker that is not on the board has no forecast, so `forecast-before-blocker` cannot compare with it.
 - **Estimates** may be fractional and are rounded up to whole working days, with a minimum of one.
 - **Closed blockers** with a forecast finish are still compared with `forecast-before-blocker`.
 

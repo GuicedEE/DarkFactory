@@ -270,6 +270,19 @@ class StatusRules(unittest.TestCase):
         f = v.validate(mutated("valid", B, status="Ready"))
         self.assertEqual([(x.rule, x.severity) for x in f], [("status-ready-blocked", "warn")])
 
+    def test_off_board_blocker_state_comes_from_blocker_states(self):
+        body = load("valid").by_key()[A].body.replace("None. This issue can start immediately.",
+                                                      "- [x](https://github.com/Other/Repo/issues/9)")
+        closed = mutated("valid", A, status="Blocked", blocked_by=["Other/Repo#9"], body=body,
+                         blocker_states={"Other/Repo#9": "CLOSED"})
+        self.assertEqual(rules(v.validate(closed)), ["status-blocked-unblocked"])
+        open_ = mutated("valid", A, status="Ready", blocked_by=["Other/Repo#9"], body=body,
+                        blocker_states={"Other/Repo#9": "OPEN"})
+        self.assertEqual(rules(v.validate(open_)), ["status-ready-blocked"])
+        still_blocked = mutated("valid", A, status="Blocked", blocked_by=["Other/Repo#9"], body=body,
+                                blocker_states={"Other/Repo#9": "OPEN"})
+        self.assertEqual(v.validate(still_blocked), [])
+
     def test_blocked_with_unknown_blocker_is_not_flagged(self):
         body = load("valid").by_key()[A].body.replace("None. This issue can start immediately.",
                                                       "- [x](https://github.com/Other/Repo/issues/9)")
