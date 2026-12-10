@@ -227,7 +227,10 @@ class Resume(unittest.TestCase):
         self.assertEqual(sorted(total), sorted([A, B, C, C, D, E]))
 
     def test_second_orchestrator_does_not_double_start_an_in_progress_issue(self):
-        h = Harness(script={A: "crash"})
+        # One at a time: with parallel workers the crash can also leave the independent root issue in another
+        # repository started but unfinished, so what is interrupted would depend on thread timing (it did on a
+        # hosted Linux runner, DarkFactory#8).
+        h = Harness(script={A: "crash"}, max_parallel=1)
         with self.assertRaises(SimulatedCrash):
             h.run()
         for _ in range(2):
