@@ -247,6 +247,20 @@ class WorkflowInvariantTests(unittest.TestCase):
         self.assertNotIn("CODEX_API_KEY", str(wf["jobs"]["drive"].get("env", {})))
 
 
+class QualificationWorkflowTests(unittest.TestCase):
+    def test_manual_probe_never_receives_credentials_or_relaxes_the_sandbox(self):
+        probe = (WORKFLOW.parent / "sandbox-qualification.yml").read_text(encoding="utf-8")
+        self.assertIn("\non:\n  workflow_dispatch:\n", probe)
+        self.assertNotRegex(probe, r"(?m)^  (schedule|issues|push|pull_request|workflow_call):")
+        self.assertRegex(probe, r"(?m)^permissions:\n  contents: read$")
+        self.assertIn("persist-credentials: false", probe)
+        self.assertIn("python -m darkfactory.actions sandbox-selftest", probe)
+        self.assertNotRegex(probe, r"secrets\.|GH_TOKEN|CODEX_API_KEY|sysctl|darkfactory\.orchestrate")
+        for ref in re.findall(r"(?m)^\s+uses:\s*(\S+)", probe):
+            self.assertRegex(ref, r"^actions/(checkout|setup-python)@[a-f0-9]{40}$")
+
+
+
 class CliTests(unittest.TestCase):
     def test_check_command_passes_on_the_shipped_files(self):
         self.assertEqual(actions.main(["check", str(WORKFLOW)]), 0)
