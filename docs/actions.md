@@ -1,8 +1,8 @@
 # Driving the board from GitHub Actions
 
-[drive-board.yml](../.github/workflows/drive-board.yml) is a reusable workflow ([DarkFactory#13](https://github.com/GuicedEE/DarkFactory/issues/13)) that runs [`darkfactory.orchestrate`](orchestrate.md) on a GitHub-hosted runner, so a Ready issue is picked up and worked without anyone starting it. A repository adopts it by copying [templates/dark-factory-caller.yml](../templates/dark-factory-caller.yml). The workflow never opens a pull request: the subagent pushes directly to the default branch under the [delivery protocol](https://github.com/GuicedEE/DevelopmentSuite/blob/master/docs/DARK-FACTORY-AGENTIC-STANDARDS.md), and it acts as the GitHub App, never as a person.
+[drive-board.yml](../.github/workflows/drive-board.yml) is a reusable workflow ([DarkFactory#13](https://github.com/GuicedEE/DarkFactory/issues/13)) that runs [`darkfactory.orchestrate`](orchestrate.md) on a self-hosted runner when one is online and on a GitHub-hosted runner otherwise ([DarkFactory#14](https://github.com/GuicedEE/DarkFactory/issues/14), [Choosing the runner](#choosing-the-runner)), so a Ready issue is picked up and worked without anyone starting it. A repository adopts it by copying [templates/dark-factory-caller.yml](../templates/dark-factory-caller.yml). The workflow never opens a pull request: the subagent pushes directly to the default branch under the [delivery protocol](https://github.com/GuicedEE/DevelopmentSuite/blob/master/docs/DARK-FACTORY-AGENTIC-STANDARDS.md), and it acts as the GitHub App, never as a person.
 
-Status: written and checked locally (unit tests and a text/YAML invariant check). It has **not** been run on a runner, `actionlint` was not available, and nothing here has been tested against a real App. See [What is verified](#what-is-verified).
+Status: written and checked locally (unit tests and a text/YAML invariant check). It has **not** been run on a runner (neither kind), no real runner list was ever requested, `actionlint` was not available, and nothing here has been tested against a real App. See [What is verified](#what-is-verified).
 
 ## How issues drive it
 
@@ -23,7 +23,9 @@ Each run prints the queue (`python -m darkfactory.queue`, read-only) and then ru
 | `routing-policy` | `factory/routing.json` | Path in the calling repository. The sandbox mode comes from this policy ([routing.md](routing.md)); there is no sandbox input. |
 | `plan` | empty | Optional operator plan path in the calling repository ([orchestrate.md](orchestrate.md#the-plan-file)). Without allowed paths an issue is held. |
 | `dry-run` | `false` | Print the queue and the chosen provider and model; change nothing. |
-| `runner-labels` | `["ubuntu-latest"]` | JSON array for `runs-on`. |
+| `runner-mode` | `auto` | `auto`, `self-hosted` or `hosted`; see [Choosing the runner](#choosing-the-runner). |
+| `runner-labels` | `[]` | The preferred **self-hosted** runner labels, a JSON array such as `["self-hosted","linux","x64"]`. Empty: the `DARK_FACTORY_RUNNER_LABELS` variable; without that, GitHub-hosted only. |
+| `assume-online` | `false` | When the runner list cannot be read, use `runner-labels` anyway instead of falling back to hosted. |
 | `max-issues` | `1` | `--max-parallel`. |
 | `max-slices` | `1` | `--max-slices`. |
 | `tracking-issue` | empty | Issue number in the calling repository that receives the Blocked comment. Empty: the step summary only. |
@@ -50,13 +52,65 @@ The caller passes each secret by name (`secrets:`), never `secrets: inherit`. To
 
 **Pinning.** The workflow uses `actions/create-github-app-token@v3.4.0`, `actions/checkout@v7.0.1`, `actions/setup-python@v7.1.0` and `actions/setup-node@v7.2.0` by version tag. An adopting repository should pin them to commit SHAs (the `create-github-app-token` v3.4.0 tag is `f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc`, looked up on 2026-12-10) and pin `darkfactory-ref` to a commit. `app-id` is a deprecated input of that action in v3 (it prefers `client-id`); it still works, and the secret is named `DARK_FACTORY_APP_ID` as the issue asks.
 
+## Choosing the runner
+
+A job named `choose-runner` runs first, always on `ubuntu-latest`, and outputs the `runs-on` labels that the `drive` job then uses (`runs-on: ${{ fromJSON(needs.choose-runner.outputs.runs-on) }}`). The logic is [`darkfactory/runners.py`](../darkfactory/runners.py) (unit-tested against a fake API in `tests/test_runners.py`); the YAML only wires it.
+
+| `runner-mode` | Result |
+| --- | --- |
+| `auto` (default) | The preferred labels when an **online** self-hosted runner that carries **all** of them exists, otherwise `["ubuntu-latest"]`. With no labels configured it is hosted and the API is not asked. |
+| `self-hosted` | Always the labels (`["self-hosted"]` when none are configured). It never falls back. If no online runner is found, or the list cannot be read, the job still goes ahead and waits in GitHub's queue for one, and the step prints a warning saying so. |
+| `hosted` | Always `["ubuntu-latest"]`. The API is not asked and no token is minted. |
+
+**Preferred labels.** The input `runner-labels` wins when it names labels; otherwise the repository or organisation **Actions variable** `DARK_FACTORY_RUNNER_LABELS` (a JSON array or a comma list); otherwise none. The `self-hosted` label is added when it is left out, because every self-hosted runner carries it. Label matching ignores case and is a subset test: a runner with more labels than wanted matches. Invalid labels fall back to hosted in `auto` and fail the job in a forced mode. Whether a called workflow sees the caller's `vars` was **not verified on a runner**; if it does not, set the input instead.
+
+**How the list is read.** `GET /repos/{owner}/{repo}/actions/runners` and `GET /orgs/{owner}/actions/runners`, 100 per page, following the pages (response fields `total_count`, `runners[].id/status/busy/labels[].name`, from the [REST documentation](https://docs.github.com/en/rest/actions/self-hosted-runners)). A runner counts when `status` is `online` and it carries every label; a runner found at both scopes counts once. **Busy runners count as available**: the job queues behind the current one, and one board is driven by one run at a time anyway (the concurrency group). The decision reports how many matched, idle and busy.
+
+**When the list cannot be read.** Listing runners needs administration rights. The maintainer's own `gh` login has no `admin:org`, so the organisation endpoint answers 403 for it, and the workflow's `GITHUB_TOKEN` cannot list runners at all. The `choose-runner` job therefore mints its **own read-only token** from the GitHub App, asking for exactly two permissions, and only when the mode is not `hosted`:
+
+| Permission | Level | Why |
+| --- | --- | --- |
+| Organization **Self-hosted runners** (API name `organization_self_hosted_runners`, input `permission-organization-self-hosted-runners`) | read | `GET /orgs/{org}/actions/runners` |
+| Repository **Administration** (`permission-administration`) | read | `GET /repos/{owner}/{repo}/actions/runners` |
+
+Those two are **not** among the four the App has today (see [What the maintainer must create](#what-the-maintainer-must-create)); adding them is an App change that the organisation owner must approve for the installation. The permission names above follow the naming rule of `actions/create-github-app-token` and the endpoints' requirements; **neither was exercised against a real App.** Without them the token request fails ("Setting a permission that the installation does not have will result in an error"), the step is `continue-on-error`, and the decision degrades: in `auto` it falls back to hosted and says why (annotation, step summary and the `reason` output), unless `assume-online: true` is set, in which case the configured labels are used as if a runner were online. A runner list that is readable at one scope but not the other still counts a match from the readable one; a "none found" with one scope unreadable is treated as unreadable, not as "none". For an account that is not an organisation the organisation endpoint answers 404 and the same rules apply. The token is never printed (only whether `GH_TOKEN` is set is tested) and is revoked when the job ends.
+
+**Force either kind.** Set `runner-mode: self-hosted` or `runner-mode: hosted` in the caller's `with:`, or pick it when starting the caller by hand (the template's `workflow_dispatch` has a `runner-mode` choice). To undo, set it back to `auto`.
+
+**Where each run ran.** The drive job passes the decision (`DF_RUNNER_KIND`, `DF_RUNNER_LABELS`) to the orchestrator, which also reads the runner's own `RUNNER_ENVIRONMENT`, `RUNNER_OS` and `RUNNER_ARCH` (the runner's answer wins over the decision). The started run marker gains `runner=<self-hosted|github-hosted> runner_labels=a,b runner_os=Linux runner_arch=X64`, the `dispatch` event gains `runner`, `runner_labels`, `runner_os` and `runner_arch`, and the [ledger](ledger.md#runner) shows a Runner column. A local run has none of these and writes the marker exactly as before.
+
+### The toolchain a self-hosted runner needs
+
+| Tool | Needed for | Checked |
+| --- | --- | --- |
+| `git` | clone, commit, push | `pre` |
+| `gh` | board reads and writes, the App login | `pre` |
+| Python 3.11 or later | `darkfactory` itself | `pre` (the interpreter running the preflight; `setup-python` installs 3.12 into the runner's tool cache) |
+| `node` and `npm` | the Codex CLI | `pre` (`setup-node` installs Node 22) |
+| `codex` | the executor; installed by the workflow with `npm install --global @openai/codex`, which needs a writable npm prefix on a self-hosted runner | `tools` |
+| `bwrap` (bubblewrap) | the Codex sandbox; installed with `sudo apt-get install bubblewrap` when missing, so install it on the runner image to avoid sudo | `tools` |
+| `sudo` (passwordless) | **only** when `bwrap` is not installed yet or `relax-userns-restriction` is true | `pre` (`sudo -n true`) |
+
+A missing tool is **named** by the preflight (kind `tool`, the tool's name) before the App token exists and before any issue is touched, with the same Blocked report as a missing secret, so a runner that lacks something produces one annotation and (with `tracking-issue`) one comment instead of a failed run. Limits: the checkout and `setup-*` steps come before the `pre` preflight and bring their own prerequisites; whether `actions/checkout` copes with a runner that has no `git` was not tried, and such a runner may fail in that step rather than in the preflight. A runner also needs outbound network access to github.com, the npm registry and the Codex provider. Use **ephemeral** runners where possible: the key and the App token are stored in the runner user's home for the job, and the final `Remove stored logins` step is what removes them (see [How Codex gets its key](#how-codex-gets-its-key)). The runner must be a Linux machine; the sandbox behaviour on a self-hosted kernel is unverified.
+
+### Open decision for the maintainer: runner labels
+
+Nothing in the workflow picks the labels; they are the maintainer's to choose:
+
+1. Which labels identify the factory's runners, for example `["self-hosted","linux","x64"]`, or a dedicated label such as `dark-factory` so no other job lands on that machine.
+2. Where to set them: the `runner-labels` input in each caller, or one `DARK_FACTORY_RUNNER_LABELS` variable on the organisation (so every repository follows it).
+3. Whether to grant the App the two read permissions above (then `auto` really checks), or to keep them off and rely on `assume-online: true` (then a runner that is down leaves the job queued instead of falling back), or to force a mode.
+4. Whether the shared-host exposure of the Codex key and App token on a self-hosted runner is acceptable, and whether the runners are ephemeral.
+
+Until labels are set the default is GitHub-hosted only, exactly as before DarkFactory#14.
+
 ## Missing secrets: Blocked, not a loop
 
 A preflight reports every missing tool, secret, input and file **by name** before anything else happens:
 
 | Stage | Checks |
 | --- | --- |
-| `pre` (before the token) | `board`, `board-owner`, `DARK_FACTORY_APP_ID`, `DARK_FACTORY_APP_PRIVATE_KEY` (as presence flags, the values never reach the step), `git`, `gh`, `node`, `npm` |
+| `pre` (before the token) | `board`, `board-owner`, `DARK_FACTORY_APP_ID`, `DARK_FACTORY_APP_PRIVATE_KEY` (as presence flags, the values never reach the step), `git`, `gh`, `node`, `npm`, `python` (3.11 or later), and `sudo` only when needed |
 | `tools` (after the installs) | `codex`, `bwrap`, the routing policy file and the plan file |
 | `executor` (inside the one step that holds the key) | `CODEX_API_KEY` is set |
 
@@ -122,11 +176,15 @@ Remaining uncertainty: the self-test is a proxy. Codex's own bubblewrap invocati
 
 | Check | Result |
 | --- | --- |
-| Unit tests: preflight names missing tools and secrets, Blocked comment, report once, self-test records the exact failure | local, `python -m unittest discover -s tests -t .` |
+| Unit tests: preflight names missing tools (one case per tool of the toolchain) and secrets, Blocked comment, report once, self-test records the exact failure | local, `python -m unittest discover -s tests -t .` |
+| Unit tests of the runner decision against a fake API: self-hosted when an online runner matches, hosted when none does, each forced mode, lookup failure and `assume-online`, paging, subset label matching, busy runners, one-scope failure, token never printed | local |
+| The run marker, the events and the ledger carry the runner kind, labels, OS and architecture; older events still read | local |
 | Invariants parsed from the workflow text and, when PyYAML is installed, from the parsed YAML: no `pull_request` trigger and no `gh pr create`, no bypass string, one concurrency group keyed by the board with `cancel-in-progress: false`, `CODEX_API_KEY` only in the `executor` step's env, permissions declared, actions pinned, only named secrets | local |
 | `actionlint` | **not run**: the tool was not installed and nothing was downloaded |
 | A run on a GitHub runner (dispatch, event, poll, App token, push as the App, sandbox self-test) | **not run** |
+| A run on a **self-hosted** runner, and `choose-runner` against the real runner API (the maintainer's token lacks `admin:org` and answers 403; none was requested) | **not run** |
+| The App permissions `organization_self_hosted_runners` and `administration` (read), and that `vars` reaches a called workflow | **not verified** |
 
 ## What is protected
 
-Creating the secrets, the App, its permissions or the ruleset bypass; approving the Codex `delivery` profile; deciding `relax-userns-restriction`; accepting that the Codex key sits in the runner's Codex home for the job. The workflow stops at a Blocked report for a missing secret and does none of these. It also never merges, tags, releases or deletes, never opens a pull request and never sets Done.
+Creating the secrets or the `DARK_FACTORY_RUNNER_LABELS` variable, registering or removing a runner, the App, its permissions (including the two read permissions that list runners) or the ruleset bypass; approving the Codex `delivery` profile; deciding `relax-userns-restriction`; accepting that the Codex key sits in the runner's Codex home for the job. The workflow stops at a Blocked report for a missing secret and does none of these. It also never merges, tags, releases or deletes, never opens a pull request and never sets Done.

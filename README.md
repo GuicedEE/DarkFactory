@@ -19,7 +19,7 @@ The protocol and guardrails live with the rest of the suite documentation in Dev
 
 ## Running it from GitHub Actions
 
-[docs/actions.md](docs/actions.md) describes the reusable workflow [.github/workflows/drive-board.yml](.github/workflows/drive-board.yml) and the caller template [templates/dark-factory-caller.yml](templates/dark-factory-caller.yml): issue events and a 15-minute board poll start the orchestrator on a runner as the GitHub App, with the secrets and App permissions the maintainer must create listed there.
+[docs/actions.md](docs/actions.md) describes the reusable workflow [.github/workflows/drive-board.yml](.github/workflows/drive-board.yml) and the caller template [templates/dark-factory-caller.yml](templates/dark-factory-caller.yml): issue events and a 15-minute board poll start the orchestrator as the GitHub App on an online self-hosted runner when there is one and on a GitHub-hosted runner otherwise (or whichever the maintainer forces), with the secrets and App permissions the maintainer must create listed there.
 
 ## Layout and tests
 
