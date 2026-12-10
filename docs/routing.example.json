@@ -1,0 +1,174 @@
+{
+  "version": 1,
+  "description": "Example routing policy. Model names are examples: the Codex names come from the hosted worker documentation and the Claude names are CLI aliases. None is verified as available on the operator machine (see docs/routing.md).",
+  "providers": {
+    "codex": {"cli": "codex", "login": "cli-login", "enabled": true},
+    "claude": {"cli": "claude", "login": "cli-login", "enabled": true}
+  },
+  "permission_profiles": {
+    "delivery": {
+      "claude": {
+        "approved": true,
+        "permission_mode": "dontAsk",
+        "tool_profiles": ["git", "gh", "python"],
+        "note": "The allow-list of darkfactory/executor.py: explicit git and gh command prefixes, no force-push."
+      },
+      "codex": {
+        "approved": false,
+        "sandbox": "workspace-write",
+        "approval_policy": "never",
+        "network_access": true,
+        "note": "Needs a maintainer decision: Codex 0.46 network access is all or nothing and it has no command allow-list, so this is a coarser permission set than the claude entry."
+      }
+    },
+    "review-readonly": {
+      "claude": {
+        "approved": true,
+        "permission_mode": "dontAsk",
+        "tool_profiles": [],
+        "note": "Read, Glob and Grep only: no Bash, no edits, no network."
+      },
+      "codex": {
+        "approved": true,
+        "sandbox": "read-only",
+        "approval_policy": "never",
+        "network_access": false
+      }
+    }
+  },
+  "independence": {"require": "model", "prefer_different_provider": true},
+  "defaults": {
+    "implementer": {
+      "profile": "delivery",
+      "budget": {"usd": 5, "minutes": 90},
+      "candidates": [
+        {"provider": "codex", "model": "gpt-6.2-sol", "effort": "medium"},
+        {"provider": "claude", "model": "sonnet", "effort": "medium"}
+      ]
+    },
+    "scenario_author": {
+      "profile": "delivery",
+      "budget": {"usd": 4, "minutes": 60},
+      "candidates": [
+        {"provider": "claude", "model": "opus", "effort": "medium"},
+        {"provider": "codex", "model": "gpt-6.1-terra", "effort": "medium"}
+      ]
+    },
+    "verifier": {
+      "profile": "review-readonly",
+      "budget": {"usd": 3, "minutes": 30},
+      "candidates": [
+        {"provider": "codex", "model": "gpt-6.1-terra", "effort": "medium"},
+        {"provider": "claude", "model": "opus", "effort": "medium"}
+      ]
+    },
+    "diagnoser": {
+      "profile": "delivery",
+      "budget": {"usd": 6, "minutes": 90},
+      "candidates": [
+        {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+        {"provider": "claude", "model": "sonnet", "effort": "high"}
+      ]
+    }
+  },
+  "rules": [
+    {
+      "id": "implementer-escalate-attempt-3",
+      "match": {"role": "implementer", "attempt_min": 3},
+      "route": {
+        "profile": "delivery",
+        "budget": {"usd": 12, "minutes": 120},
+        "candidates": [
+          {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+          {"provider": "claude", "model": "opus", "effort": "high"},
+          {"provider": "claude", "model": "sonnet", "effort": "high"}
+        ]
+      }
+    },
+    {
+      "id": "implementer-escalate-attempt-2",
+      "match": {"role": "implementer", "attempt_min": 2, "attempt_max": 2},
+      "route": {
+        "profile": "delivery",
+        "budget": {"usd": 8, "minutes": 90},
+        "candidates": [
+          {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+          {"provider": "claude", "model": "sonnet", "effort": "high"}
+        ]
+      }
+    },
+    {
+      "id": "diagnoser-escalate-attempt-4",
+      "match": {"role": "diagnoser", "attempt_min": 4},
+      "route": {
+        "profile": "delivery",
+        "budget": {"usd": 12, "minutes": 120},
+        "candidates": [
+          {"provider": "claude", "model": "opus", "effort": "high"},
+          {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+          {"provider": "claude", "model": "sonnet", "effort": "high"}
+        ]
+      }
+    },
+    {
+      "id": "implementer-docs-only",
+      "match": {"role": "implementer", "labels_any": ["agent-docs-only"], "labels_none": ["agent-native-toolchain"]},
+      "route": {
+        "profile": "delivery",
+        "budget": {"usd": 2, "minutes": 45},
+        "candidates": [
+          {"provider": "codex", "model": "gpt-6-luna", "effort": "medium"},
+          {"provider": "claude", "model": "haiku", "effort": "medium"}
+        ]
+      }
+    },
+    {
+      "id": "implementer-bom",
+      "match": {"role": "implementer", "repo": ["GuicedEE/BOM"]},
+      "route": {
+        "profile": "delivery",
+        "budget": {"usd": 6, "minutes": 90},
+        "candidates": [
+          {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+          {"provider": "claude", "model": "sonnet", "effort": "high"}
+        ]
+      }
+    },
+    {
+      "id": "implementer-large-estimate",
+      "match": {"role": "implementer", "estimate_min": 3},
+      "route": {
+        "profile": "delivery",
+        "budget": {"usd": 10, "minutes": 120},
+        "candidates": [
+          {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+          {"provider": "claude", "model": "sonnet", "effort": "high"}
+        ]
+      }
+    },
+    {
+      "id": "implementer-design-kind",
+      "match": {"role": "implementer", "kind": "design"},
+      "route": {
+        "profile": "delivery",
+        "budget": {"usd": 4, "minutes": 60},
+        "candidates": [
+          {"provider": "codex", "model": "gpt-6.2-sol", "effort": "medium"},
+          {"provider": "claude", "model": "sonnet", "effort": "medium"}
+        ]
+      }
+    },
+    {
+      "id": "scenario-author-infrastructure",
+      "match": {"role": "scenario_author", "workstream": ["Execution infrastructure"]},
+      "route": {
+        "profile": "delivery",
+        "budget": {"usd": 6, "minutes": 60},
+        "candidates": [
+          {"provider": "claude", "model": "opus", "effort": "high"},
+          {"provider": "codex", "model": "gpt-6.1-terra", "effort": "high"}
+        ]
+      }
+    }
+  ]
+}
