@@ -145,7 +145,7 @@ jobs:
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.DARK_FACTORY_APP_ID }}
+          client-id: ${{ secrets.DARK_FACTORY_APP_ID }}
           private-key: ${{ secrets.DARK_FACTORY_APP_PRIVATE_KEY }}
           owner: ${{ inputs.board-owner }}
           permission-administration: read
@@ -237,7 +237,7 @@ jobs:
         # Pinned to a full commit SHA; the tag is the trailing comment. To refresh the pin see docs/actions.md.
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.DARK_FACTORY_APP_ID }}
+          client-id: ${{ secrets.DARK_FACTORY_APP_ID }}
           private-key: ${{ secrets.DARK_FACTORY_APP_PRIVATE_KEY }}
           owner: ${{ inputs.board-owner }}
           permission-contents: write
@@ -396,7 +396,7 @@ jobs:
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.DARK_FACTORY_APP_ID }}
+          client-id: ${{ secrets.DARK_FACTORY_APP_ID }}
           private-key: ${{ secrets.DARK_FACTORY_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}

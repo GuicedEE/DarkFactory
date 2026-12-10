@@ -864,7 +864,7 @@ def _credential(ctx: _Context, check_id: str, workflow_name: str) -> Check:
                    "map it in the caller's `secrets:` block (init --secret-map) instead")
     else:
         fix_set = (f"protected maintainer step: create the variable at https://github.com/{ctx.repo}/settings/variables/actions "
-                   f"(`gh variable set {name} --repo {ctx.repo} --body <the App id>`; the id is not secret). Revert: `gh variable delete {name} --repo {ctx.repo}`. If it already exists under another name, map that in the caller's `secrets:` block (init --secret-map)")
+                   f"(`gh variable set {name} --repo {ctx.repo} --body <the App's client id>`; the client id is not secret). Revert: `gh variable delete {name} --repo {ctx.repo}`. If it already exists under another name, map that in the caller's `secrets:` block (init --secret-map)")
     repo_items, r1 = _paged(ctx.client, f"/repos/{ctx.repo}/actions/{plural}", plural)
     if repo_items is not None and want in _names(repo_items):
         return Check(check_id, PASS, f"{label} exists in the repository")

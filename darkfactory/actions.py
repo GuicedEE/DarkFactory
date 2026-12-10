@@ -439,6 +439,8 @@ def check_workflow(text: str) -> list[str]:
         bad.append("concurrency cancels runs in progress")
     bad += _runner_violations(text)
     bad += _successor_violations(text)
+    if re.search(r"^\s+app-id:", text, re.M):
+        bad.append("passes the deprecated `app-id` input to create-github-app-token; use `client-id` (DARK_FACTORY_APP_ID holds the App's client id)")
     head, steps = _steps(text)
     if not steps:
         bad.append("has no steps")

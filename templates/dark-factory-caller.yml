@@ -63,6 +63,7 @@ jobs:
       # time-budget-minutes: 0   # 0: 320 minutes, kept 5 inside timeout-minutes. failure-budget: 3. max-generation: 20.
       # tracking-issue: "1"   # an issue number here receives the board status and Blocked comments; the label factory-paused on it pauses the board
     secrets:
+      # DARK_FACTORY_APP_ID holds the GitHub App's client id (not the numeric App id).
       DARK_FACTORY_APP_ID: ${{ secrets.DARK_FACTORY_APP_ID }}
       DARK_FACTORY_APP_PRIVATE_KEY: ${{ secrets.DARK_FACTORY_APP_PRIVATE_KEY }}
       CODEX_API_KEY: ${{ secrets.CODEX_API_KEY }}

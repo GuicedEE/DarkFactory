@@ -44,7 +44,7 @@ The workflow never creates a secret, variable, permission or ruleset. These are 
 
 | Name | Kind | Scope | Created by |
 | --- | --- | --- | --- |
-| `DARK_FACTORY_APP_ID` | Actions secret | the calling repository, or the organisation secret shared with it | maintainer |
+| `DARK_FACTORY_APP_ID` | Actions secret (its value is the App's **client id**) | the calling repository, or the organisation secret shared with it | maintainer |
 | `DARK_FACTORY_APP_PRIVATE_KEY` | Actions secret (PEM, from the App settings) | same | maintainer |
 | `CODEX_API_KEY` | Actions secret; the existing organisation secret | same | maintainer |
 
@@ -54,7 +54,7 @@ The caller passes each secret by name (`secrets:`), never `secrets: inherit`. To
 
 **Ruleset bypass.** The App must be on the bypass list of the default-branch ruleset of each repository, so its direct push is allowed where the ruleset otherwise requires a pull request. That is a ruleset change and is the maintainer's, and a deliberate exception to the suite's advice to keep the App out of bypass lists; the exact steps and the revert are in [adopt.md](adopt.md#23-protected-let-the-app-push-to-the-default-branch-the-ruleset-bypass), and `python -m darkfactory adopt check` reads the result back. Where a repository has no such ruleset nothing is needed. To undo, remove the App from the bypass list.
 
-**Pinning** ([DarkFactory#17](https://github.com/GuicedEE/DarkFactory/issues/17)). Every `uses:` in `drive-board.yml`, `sandbox-qualification.yml` and the caller template is a full 40-character commit SHA, with the tag in a trailing comment, so an organisation that requires SHA pinning can run the factory; the table and the procedure to refresh them are in [Refreshing the pins](#refreshing-the-pins). `darkfactory.actions check` fails any other `uses:`. `app-id` is a deprecated input of `create-github-app-token` in v3 (it prefers `client-id`); it still works, and the secret is named `DARK_FACTORY_APP_ID` as the issue asks.
+**Pinning** ([DarkFactory#17](https://github.com/GuicedEE/DarkFactory/issues/17)). Every `uses:` in `drive-board.yml`, `sandbox-qualification.yml` and the caller template is a full 40-character commit SHA, with the tag in a trailing comment, so an organisation that requires SHA pinning can run the factory; the table and the procedure to refresh them are in [Refreshing the pins](#refreshing-the-pins). `darkfactory.actions check` fails any other `uses:`. The workflow passes the App's client id to the `client-id` input of `create-github-app-token` ([DarkFactory#18](https://github.com/GuicedEE/DarkFactory/issues/18); `app-id` is deprecated in v3, and `darkfactory.actions check` fails a workflow that uses it). The secret keeps the name `DARK_FACTORY_APP_ID` as [DarkFactory#17](https://github.com/GuicedEE/DarkFactory/issues/17) asks, but its value must be the client id, not the numeric App id.
 
 ## Refreshing the pins
 

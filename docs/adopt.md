@@ -45,9 +45,11 @@ The reusable workflow takes three inputs. A repository maps each to whatever nam
 
 | Workflow input | Default source | `--secret-convention guiced-agent` (DevelopmentSuite) |
 | --- | --- | --- |
-| `DARK_FACTORY_APP_ID` | `secrets.DARK_FACTORY_APP_ID` | `vars.GUICED_AGENT_APP_ID` (a variable; the id is not secret) |
+| `DARK_FACTORY_APP_ID` | `secrets.DARK_FACTORY_APP_ID` | `vars.GUICED_AGENT_APP_ID` (a variable; the client id is not secret) |
 | `DARK_FACTORY_APP_PRIVATE_KEY` | `secrets.DARK_FACTORY_APP_PRIVATE_KEY` | `secrets.GUICED_AGENT_APP_PRIVATE_KEY` |
 | `CODEX_API_KEY` | `secrets.CODEX_API_KEY` | `secrets.CODEX_API_KEY` |
+
+`DARK_FACTORY_APP_ID` keeps its name, but its value is the GitHub App's **client id** (`Iv...`, shown on the App's settings page), not the numeric App id: the workflow hands it to the `client-id` input of `actions/create-github-app-token` (the `app-id` input is deprecated). DevelopmentSuite's variable `GUICED_AGENT_APP_ID` already holds a client id.
 
 Override one input with `--secret-map NAME=secrets.X`, `NAME=vars.X` or `NAME=X` (a bare name is a secret); it is repeatable and applies on top of the convention. The caller then reads, for example, `DARK_FACTORY_APP_ID: ${{ vars.GUICED_AGENT_APP_ID }}`. The adoption check reads that mapping from the caller on the default branch and looks for those names.
 
@@ -78,17 +80,17 @@ Revert: Organisation settings > GitHub Apps > Configure > remove the repository 
 
 If the App is not installable on the target organisation (a private App can only be installed on its owner's account), making it public or creating a second App is a maintainer decision this kit does not take.
 
-### 2.2 PROTECTED: create the secrets and the App id variable
+### 2.2 PROTECTED: create the secrets and the App client id variable
 
 | Name (default convention) | Kind | Where it comes from |
 | --- | --- | --- |
-| `DARK_FACTORY_APP_ID` | variable or secret | the App's settings page |
+| `DARK_FACTORY_APP_ID` | variable or secret | the App's **client id**, from the App's settings page |
 | `DARK_FACTORY_APP_PRIVATE_KEY` | secret | a private key generated in the App's settings (a `.pem`) |
 | `CODEX_API_KEY` | secret | the existing organisation secret, shared with the repository |
 
 ```
 gh secret set DARK_FACTORY_APP_PRIVATE_KEY --repo OWNER/REPO < path/to/private-key.pem
-gh variable set GUICED_AGENT_APP_ID --repo OWNER/REPO --body <the App id>      # only where the caller maps the id to a variable
+gh variable set GUICED_AGENT_APP_ID --repo OWNER/REPO --body <the App's client id>      # only where the caller maps the id to a variable
 # the organisation's CODEX_API_KEY, when its visibility is "selected": add the repository without touching the value
 gh api -X PUT /orgs/OWNER/actions/secrets/CODEX_API_KEY/repositories/$(gh api repos/OWNER/REPO --jq .id)
 ```

@@ -295,6 +295,17 @@ class WorkflowInvariantTests(unittest.TestCase):
         self.assertEqual(actions.unpinned_uses(self.text), [])
         self.assertEqual(actions.unpinned_uses(self.caller), [])
 
+    def test_every_app_token_mint_uses_client_id_and_stays_pinned(self):
+        # DarkFactory#18: `app-id` is deprecated in create-github-app-token v3; the secret keeps its name, its value is the client id
+        mints = re.findall(r"(?ms)uses: actions/create-github-app-token@(\S+) # (\S+)\n\s+with:\n(.*?)(?=\n\s{6}- |\n\S|\Z)", self.text)
+        self.assertEqual(len(mints), 3)
+        for sha, tag, block in mints:
+            self.assertEqual((sha, tag), ("f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc", "v3.4.0"))
+            self.assertIn("client-id: ${{ secrets.DARK_FACTORY_APP_ID }}", block)
+            self.assertNotRegex(block, r"(?m)^\s+app-id:")
+        self.assertNotRegex(self.text, r"(?m)^\s+app-id:")
+        self.assertTrue(any("app-id" in v for v in check_workflow(self.text.replace("client-id:", "app-id:", 1))))
+
     def test_the_darkfactory_ref_input_has_no_branch_default(self):
         self.assertRegex(self.text, r'(?ms)^      darkfactory-ref:\n.*?default: ""$')
         block = self.text.split("      darkfactory-ref:\n", 1)[1].split("      codex-version:", 1)[0]
