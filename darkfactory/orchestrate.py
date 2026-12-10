@@ -17,6 +17,11 @@ State lives on the board: the Status field and a run marker comment per attempt:
     <!-- dark-factory:run issue=owner/repo#n attempt=k state=started -->
     <!-- dark-factory:run issue=owner/repo#n attempt=k state=finished outcome=review|blocked|failed -->
 
+Bounded repair (DarkFactory#6, docs/repair.md): with ``repair_attempts`` above zero, an issue whose verifier receipt
+fails (or whose ``--check`` command fails) gets that many diagnosing-subagent repair attempts, recorded on the issue,
+and is then set Blocked with a decision-required comment. The default for the library is 0 (today's behaviour);
+``--repair-attempts`` defaults to 2 on the command line.
+
 No service, no leases, no credential store. One operator runs one orchestrator per board at a time.
 """
 from __future__ import annotations
@@ -38,6 +43,8 @@ from typing import Callable
 from darkfactory.executor import Executor, RunRequest, RunResult
 from darkfactory.ops import Ops
 from darkfactory.queue import QueueError, build_queue
+from darkfactory.repair import (DEFAULT_ATTEMPTS, REPAIR_DELIVERY, REPAIR_REPORT, BriefInfo, GuardReport, Repairer,
+                                Target, Verdict, VerifierOutcome, diagnosis_section, make_command_checker, neutralise)
 from darkfactory.snapshot import Item, Snapshot
 from darkfactory.validate import BoardInvalid, ensure_valid
 
@@ -234,8 +241,13 @@ DELIVERY RULES
 
 def render_brief(*, owner: str, project: int, c: Candidate, plan: Plan, push_mode: str, push_checked: str,
                  push_authorisation: str | None, agents_md: str, skills: str, scenario: str, context: str,
-                 concurrent: list[tuple[str, list[str]]], clone_root_note: str) -> str:
-    """The brief of docs/templates/dark-factory-subagent-brief.md for one issue, every field filled."""
+                 concurrent: list[tuple[str, list[str]]], clone_root_note: str, intro: str | None = None,
+                 diagnosis: str = "", delivery: str | None = None, final_report: str | None = None) -> str:
+    """The brief of docs/templates/dark-factory-subagent-brief.md for one issue, every field filled.
+
+    ``intro``, ``diagnosis``, ``delivery`` and ``final_report`` are used by the repair brief (docs/repair.md) to replace
+    the first sentence, add a section after CONTEXT, and replace the delivery rules and the final-report form. With
+    none of them the text is exactly the plain issue brief."""
     it = c.item
     repo, n = it.repo, it.number
     url = f"https://github.com/{repo}/issues/{n}"
@@ -248,18 +260,27 @@ def render_brief(*, owner: str, project: int, c: Candidate, plan: Plan, push_mod
     read_only = ("\n".join(f"- `{p}` is read-only for you." for p in c.read_only_paths) + "\n") if c.read_only_paths else ""
     others = "\n".join(f"{k} owns {', '.join('`' + p + '`' for p in paths)}. Your allowed paths are disjoint from these."
                        for k, paths in concurrent) or "None."
-    delivery = plan.get(c.key, repo, "delivery_rules") or _DELIVERY.format(
+    delivery = delivery or plan.get(c.key, repo, "delivery_rules") or _DELIVERY.format(
         project=project, owner=owner, repo=repo, number=n, branch=c.default_branch,
         co_author=plan.co_author)
     maint = plan.maintainer_checkout or "any existing checkout of this repository"
-    return f"""You are a factory subagent delivering GitHub issue {repo}#{n} ("{it.title}").
+    intro = intro or f'You are a factory subagent delivering GitHub issue {repo}#{n} ("{it.title}").'
+    final_report = final_report or f"""FINAL REPORT (brief, this form only)
+Issue: {repo}#{n}
+Status: In Review | Blocked
+Commits: <full SHA> on {repo} {c.default_branch}, or none
+Files: <paths changed>
+Acceptance: <met>/<total> met; unmet: <items or none>
+Evidence: <URL of the evidence comment>
+Blocked or surprising: <one or two lines, or none>"""
+    return f"""{intro}
 Read it first: {read_first}
 It is an item on org project {project}.
 
 CONTEXT
 {context}
 
-REPOSITORY
+{diagnosis}REPOSITORY
 - Owning repository: {repo}, default branch {c.default_branch}, base revision {c.base_sha}.
 {mode_line}
 - AGENTS.md: {agents_md}.
@@ -282,14 +303,7 @@ declared here.
 
 {delivery}
 
-FINAL REPORT (brief, this form only)
-Issue: {repo}#{n}
-Status: In Review | Blocked
-Commits: <full SHA> on {repo} {c.default_branch}, or none
-Files: <paths changed>
-Acceptance: <met>/<total> met; unmet: <items or none>
-Evidence: <URL of the evidence comment>
-Blocked or surprising: <one or two lines, or none>
+{final_report}
 """
 
 
@@ -381,7 +395,9 @@ def make_verifier(work_dir: str | None = None, timeout: int = 300, git: GitFn = 
         _, tip = resolve_base(git, ctx.clone_url)
         directory = Path(work_dir) if work_dir else Path(tempfile.gettempdir()) / "darkfactory-verify"
         remote = None if ctx.clone_url.startswith("https://github.com/") else ctx.clone_url
-        return verify_issue(ctx.repo, ctx.number, tip, ctx.ops, directory, remote=remote, timeout=timeout).outcome
+        receipt = verify_issue(ctx.repo, ctx.number, tip, ctx.ops, directory, remote=remote, timeout=timeout)
+        # a str that equals the outcome and also carries the receipt, which a repair attempt reads as the failing log
+        return VerifierOutcome(receipt.outcome, getattr(receipt, "markdown", "") or "")
     return verify
 
 
@@ -405,13 +421,18 @@ class Orchestrator:
                  *, git: GitFn = run_git, max_parallel: int = 4, max_slices: int | None = None,
                  resume_interrupted: bool = False, accept_in_review: bool = True, profile: str = "dark-factory",
                  verifier: Verifier | None = None, on_event: EventFn | None = None, dry_run: bool = False,
-                 log: Callable[[str], None] = lambda s: print(s, flush=True), show_briefs: bool = False):
+                 log: Callable[[str], None] = lambda s: print(s, flush=True), show_briefs: bool = False,
+                 repair_attempts: int = 0, checker: Callable[[VerifyContext], Verdict] | None = None,
+                 repair_guard: Callable[[Target, str, str], GuardReport] | None = None):
         if max_parallel < 1:
             raise ValueError("max_parallel must be at least 1")
+        if repair_attempts < 0:
+            raise ValueError("repair_attempts must not be negative")
         self.project, self.owner, self.ops, self.snapshot_fn, self.executor, self.plan = project, owner, ops, snapshot_fn, executor, plan
         self.git, self.max_parallel, self.max_slices = git, max_parallel, max_slices
         self.resume_interrupted, self.accept_in_review, self.profile = resume_interrupted, accept_in_review, profile
         self.verifier, self.on_event, self.dry_run, self.log, self.show_briefs = verifier, on_event, dry_run, log, show_briefs
+        self.repair_attempts, self.checker, self.repair_guard = repair_attempts, checker, repair_guard
         self.report = RunReport()
         self._clone_root = plan.clone_root or str(Path(tempfile.gettempdir()) / "darkfactory-clones")
         self._pass = 0
@@ -676,7 +697,12 @@ class Orchestrator:
         status = snap.by_key()[c.key].status
         verified = None
         verifier_moved = None
-        if status == IN_REVIEW and self.verifier:
+        gate_failure: Verdict | None = None
+        if status == IN_REVIEW and self.checker:
+            verdict = self._check(c, result)
+            if verdict.outcome != "pass":
+                gate_failure = verdict
+        if status == IN_REVIEW and self.verifier and gate_failure is None:
             try:
                 verified = self.verifier(VerifyContext(c.key, it.repo, it.number, c.attempt, c.base_sha,
                                                        c.default_branch, c.clone_url, result, self.ops))
@@ -694,6 +720,16 @@ class Orchestrator:
             status = snap.by_key()[c.key].status   # a verifier may move the status
             if status not in (IN_REVIEW, DONE, BLOCKED):
                 verifier_moved = status
+                if self.repair_attempts > 0 and str(getattr(verified, "outcome", verified)) == "fail":
+                    gate_failure = Verdict("fail", "verifier", self._verifier_log(c, verified))
+        if gate_failure is not None and (gate_failure.source == "check" or self.repair_attempts > 0):
+            if gate_failure.outcome == "fail" and self.repair_attempts > 0:
+                return self._record(c, self._repair(c, result, gate_failure))
+            reason = (f"the check failed: {gate_failure.log[-300:]}" if gate_failure.outcome == "fail"
+                      else f"the check could not run: {gate_failure.log[-300:]}")
+            self.ops.comment(it.repo, it.number, self._blocked_comment(c, reason, result))
+            self.ops.set_status(it.repo, it.number, BLOCKED)
+            return self._record(c, IssueOutcome(c.key, c.attempt, "failed", reason, result.elapsed_s))
         if status in (IN_REVIEW, DONE):
             detail = "" if result.ok else f"status {status} although the run exited {result.exit_code}"
             outcome = IssueOutcome(c.key, c.attempt, "review" if status == IN_REVIEW else "done", detail,
@@ -715,6 +751,80 @@ class Orchestrator:
             self.ops.set_status(it.repo, it.number, BLOCKED)
             outcome = IssueOutcome(c.key, c.attempt, "failed", reason, result.elapsed_s)
         return self._record(c, outcome)
+
+    # -- bounded repair (docs/repair.md)
+    def _ctx(self, c: Candidate, result: RunResult) -> VerifyContext:
+        it = c.item
+        return VerifyContext(c.key, it.repo, it.number, c.attempt, c.base_sha, c.default_branch, c.clone_url, result, self.ops)
+
+    def _check(self, c: Candidate, result: RunResult) -> Verdict:
+        """Run the ``--check`` hook. Anything but a :class:`Verdict` or an exception is an ``error`` verdict."""
+        try:
+            v = self.checker(self._ctx(c, result))
+            if not isinstance(v, Verdict):
+                v = Verdict("error", "check", f"the checker returned {v!r}, not a Verdict")
+        except Exception as exc:
+            v = Verdict("error", "check", f"the checker raised {exc!r}")
+        self._event("check", issue=c.key, outcome=v.outcome)
+        return v
+
+    def _verifier_log(self, c: Candidate, verified) -> str:
+        """The failing log of a verifier: its own ``log``/``markdown`` when it has one, else the tail of the issue comments."""
+        for attr in ("log", "markdown"):
+            text = getattr(verified, attr, "")
+            if isinstance(text, str) and text.strip():
+                return text
+        return "\n".join(self._comments(c.item))[-4000:]
+
+    def _recheck(self, c: Candidate, result: RunResult) -> Verdict:
+        """The gates again, after a repair attempt: the check command, then the verifier. First failure wins."""
+        if self.checker:
+            v = self._check(c, result)
+            if v.outcome != "pass":
+                return v
+        if self.verifier:
+            try:
+                verified = self.verifier(self._ctx(c, result))
+            except Exception as exc:
+                return Verdict("error", "verifier", f"the verifier raised {exc!r}")
+            outcome = str(getattr(verified, "outcome", verified))
+            status = self._fetch().by_key()[c.key].status
+            if status == BLOCKED or outcome == "blocked":
+                return Verdict("blocked", "verifier", self._verifier_log(c, verified))
+            if outcome == "fail":
+                return Verdict("fail", "verifier", self._verifier_log(c, verified))
+        return Verdict("pass", "verifier" if self.verifier else "check")
+
+    def _repair_brief(self, c: Candidate, info: BriefInfo) -> str:
+        """The diagnosis brief: the issue brief template, the failing log and the record of the earlier attempts."""
+        it, f = c.item, c.resolved
+        c2 = replace(c, base_sha=info.pre_sha, workdir=info.workdir)
+        c2.default_branch, c2.clone_url = c.default_branch, c.clone_url
+        context = (f"Orchestrated run, attempt {c.attempt}, on project {self.project}. The delivered work failed an independent "
+                   f"check and this is a repair attempt (a diagnosing subagent). {self.plan.get(c.key, it.repo, 'context', '')}").strip()
+        return render_brief(
+            owner=self.owner, project=self.project, c=c2, plan=self.plan, push_mode=f["push_mode"],
+            push_checked=f["push_checked"], push_authorisation=f["push_authorisation"], agents_md=f["agents_md"],
+            skills=f["skills"], scenario=f["scenario"], context=context, concurrent=[],
+            clone_root_note="The orchestrator removes the clone after your run when it is clean and fully pushed, and keeps it otherwise; do not delete it yourself.",
+            intro=f'You are a diagnosing factory subagent repairing GitHub issue {it.repo}#{it.number} ("{it.title}").',
+            diagnosis=diagnosis_section(info),
+            delivery=REPAIR_DELIVERY.format(co_author=self.plan.co_author, branch=c.default_branch),
+            final_report=REPAIR_REPORT.format(repo=it.repo, branch=c.default_branch))
+
+    def _repair(self, c: Candidate, result: RunResult, failure: Verdict) -> IssueOutcome:
+        """Up to ``repair_attempts`` diagnosing-subagent attempts; Blocked with a decision request when they are used up."""
+        it = c.item
+        t = Target(c.key, it.repo, it.number, it.title, c.clone_url, c.default_branch, c.attempt, self.project, self.owner,
+                   c.workdir, c.allowed_paths, c.read_only_paths)
+        repairer = Repairer(self.ops, self.executor, limit=self.repair_attempts,
+                            tip=lambda url: resolve_base(self.git, url)[1], guard=self.repair_guard,
+                            work_dir=str(Path(self._clone_root) / "repair-guard"), event=self._event, log=self.log)
+        r = repairer.repair(t, failure, lambda: self._recheck(c, result), lambda info: self._repair_brief(c, info))
+        if r.fixed:
+            return IssueOutcome(c.key, c.attempt, "review", r.detail, result.elapsed_s, "pass")
+        return IssueOutcome(c.key, c.attempt, "blocked",
+                            f"repair {r.reason}: {len(r.attempts)} attempt(s) of {self.repair_attempts}; set Blocked", result.elapsed_s)
 
     def _record(self, c: Candidate, o: IssueOutcome) -> IssueOutcome:
         marker_outcome = {"review": "review", "done": "review", "blocked": "blocked", "failed": "failed"}[o.outcome]
@@ -869,6 +979,11 @@ def main(argv: list[str] | None = None, *, ops: Ops | None = None, snapshot_fn: 
     ap.add_argument("--strict-done", action="store_true", help="dependants wait for Done, not just In Review (a single run then stops after one slice)")
     ap.add_argument("--dry-run", action="store_true", help="validate and show what would be dispatched; write nothing, start nothing")
     ap.add_argument("--verify", action="store_true", help="run darkfactory.verify (DarkFactory#5) on each issue that reaches In Review")
+    ap.add_argument("--repair-attempts", type=int, default=DEFAULT_ATTEMPTS, metavar="N",
+                    help=f"repair attempts for an issue whose verifier or --check fails, then Blocked with a decision request "
+                         f"(default {DEFAULT_ATTEMPTS}; 0 disables repair and keeps the earlier behaviour)")
+    ap.add_argument("--check", metavar="COMMAND", help="run COMMAND (no shell; split like a POSIX shell, use forward slashes) in a fresh clone "
+                    "of the default branch after each issue reaches In Review; a failure goes to repair")
     ap.add_argument("--show-briefs", action="store_true", help="print each brief that would be or is sent")
     ap.add_argument("--profile", default="dark-factory", choices=["dark-factory", "generic"])
     ap.add_argument("--json", action="store_true", help="print the final report as JSON")
@@ -944,7 +1059,15 @@ def main(argv: list[str] | None = None, *, ops: Ops | None = None, snapshot_fn: 
 
         if args.verify and verifier is None:
             verifier = make_verifier(str(Path(log_dir).parent / "verify"), git=git)
+        if args.repair_attempts < 0:
+            raise Refused("setup", "--repair-attempts must not be negative")
+        checker = None
+        if args.check:
+            import shlex
+            checker = make_command_checker(shlex.split(args.check), str(Path(log_dir).parent / "check"),
+                                           timeout=int(args.timeout_minutes * 60))
         orch = Orchestrator(args.project, args.owner, ops, snapshot_fn, executor, plan, git=git,
+                            repair_attempts=args.repair_attempts, checker=checker,
                             max_parallel=args.max_parallel, max_slices=args.max_slices,
                             resume_interrupted=args.resume_interrupted, accept_in_review=not args.strict_done,
                             profile=args.profile, verifier=verifier, on_event=emit, dry_run=args.dry_run,

@@ -2,14 +2,14 @@
 
 `darkfactory.orchestrate` works the ready queue of a GitHub Projects v2 board with one headless subagent per issue. It runs on the operator's machine. There is no service, no lease and no credential store: the state is the board's Status field plus one comment marker per run. Python 3.11+, standard library only; live use needs the `gh` CLI and, for the real executor, the `claude` CLI.
 
-It implements the [delivery protocol](https://github.com/GuicedEE/DevelopmentSuite/blob/master/docs/DARK-FACTORY-AGENTIC-STANDARDS.md): it starts Ready issues, never sets Done, never closes an issue, and never opens a pull request or pushes. Pushing is the subagent's job under its brief. The `Executor` interface (`preflight`, `run`) has no way to open a pull request, and the orchestrator's only git call is the read-only `git ls-remote --symref <url> HEAD`.
+It implements the [delivery protocol](https://github.com/GuicedEE/DevelopmentSuite/blob/master/docs/DARK-FACTORY-AGENTIC-STANDARDS.md): it starts Ready issues, never sets Done, never closes an issue, and never opens a pull request or pushes. Pushing is the subagent's job under its brief. The `Executor` interface (`preflight`, `run`) has no way to open a pull request, and the orchestrator's only git call is the read-only `git ls-remote --symref <url> HEAD`. With bounded repair ([repair.md](repair.md)) it also reads the remote with a throw-away `git clone` (for the repair guard and for `--check`); it still never pushes, reverts or force-pushes.
 
 ## Usage
 
 ```text
 python -m darkfactory.orchestrate <project> [--owner GuicedEE] [--plan plan.json]
         [--max-parallel 4] [--max-slices N] [--resume-interrupted] [--strict-done]
-        [--dry-run] [--show-briefs] [--verify] [--json] [--events FILE] [--profile dark-factory|generic]
+        [--dry-run] [--show-briefs] [--verify] [--repair-attempts N] [--check COMMAND] [--json] [--events FILE] [--profile dark-factory|generic]
         [--executor claude|command|fake] [--claude CMD] [--model M] [--max-budget-usd 5]
         [--timeout-minutes 90] [--tools git,gh,python] [--allow-rule RULE] [--keep-clones]
         [--log-dir DIR] [--snapshot FILE] [--command ARGV...]
@@ -97,7 +97,8 @@ An issue is **held** (not started, not written to) when: allowed paths are not d
 ## Hooks
 
 * **Verifier** (DarkFactory#5): `Orchestrator(..., verifier=callable)` or `orchestrate.main(..., verifier=callable)`. It is called once per issue that is In Review after the run, with a `VerifyContext` (`key`, `repo`, `number`, `attempt`, `base_sha`, `default_branch`, `result`, `ops`). The board is read again afterwards, so a verifier that sets Blocked stops the issue and its dependants. A verifier that raises sets Blocked with a comment, and one that sends the issue back to In Progress (what `darkfactory.verify` does on a failed row) ends as `failed`: the orchestrator sets Blocked, because an unattended run has nobody to rework it. `darkfactory.verify` is not imported by the orchestrator unless `--verify` is given. `--verify` (or `orchestrate.make_verifier(work_dir, timeout)`) adapts `verify_issue` from DarkFactory#5: it verifies the tip of the default branch, read with `git ls-remote` when the run ended, in a separate clone.
-* **Events** (DarkFactory#1): `on_event(dict)` receives `run_start`, `validated`, `pass_start`, `promote`, `dispatch`, `held`, `deferred`, `interrupted`, `foreign_in_progress`, `executor_finished`, `verified`, `verify_error`, `issue_finished`, `pass_end`, `refused` and `run_end`, each with `ts`, `project` and `pass`. `--events FILE` appends them as JSON lines. A callback that raises is reported once and then ignored; it never stops the run.
+* **Repair** (DarkFactory#6, [repair.md](repair.md)): `--repair-attempts N` (default 2 on the command line, 0 disables, library default 0) and `--check COMMAND`. When the verifier returns a failing receipt (`fail`, with the issue sent back to In Progress), or the `--check` command fails in a clone of the tip of the default branch, a diagnosing subagent makes up to N recorded repair attempts through the same executor, the gates run again after each, and after the last failure (or at once for a rejected attempt: a removed or skipped test, a weakened assertion, an edited scenario) the issue is set Blocked with a decision-required comment. A repaired issue ends `review`. With `--repair-attempts 0` a failing verifier is Blocked as described above. The comment markers are `dark-factory:repair` and `dark-factory:repair-escalated`; the budget is derived from them, so a re-run never exceeds the limit.
+* **Events** (DarkFactory#1): `on_event(dict)` receives `run_start`, `validated`, `pass_start`, `promote`, `dispatch`, `held`, `deferred`, `interrupted`, `foreign_in_progress`, `executor_finished`, `verified`, `verify_error`, `issue_finished`, `pass_end`, `refused` and `run_end`, each with `ts`, `project` and `pass`. Bounded repair adds `check`, `repair_start`, `repair_attempt` and `repair_escalated` (fields in [repair.md](repair.md#events)); none of the events above changed. `--events FILE` appends them as JSON lines. A callback that raises is reported once and then ignored; it never stops the run.
 
 ## Executors
 
