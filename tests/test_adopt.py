@@ -349,7 +349,7 @@ class CheckerTests(unittest.TestCase):
         r = run()
         self.assertEqual([(c.id, c.status) for c in r.checks if c.status != PASS], [])
         self.assertEqual(r.exit_code, 0)
-        self.assertEqual({c.id for c in r.checks}, {"default-branch", "actions-enabled", "caller-workflow", "ruleset-bypass", "classic-protection",
+        self.assertEqual({c.id for c in r.checks}, {"default-branch", "actions-enabled", "sha-pinning", "caller-workflow", "ruleset-bypass", "classic-protection",
                                                      "app-installed", "app-permissions", "app-id", "app-private-key", "codex-key", "runner"})
         self.assertEqual(r.default_branch, BRANCH)
 
@@ -389,6 +389,54 @@ class CheckerTests(unittest.TestCase):
         c = by_id(run({f"/repos/{REPO}/actions/permissions": {"enabled": True, "allowed_actions": "selected"}}))["actions-enabled"]
         self.assertEqual(c.status, PASS)
         self.assertIn("selected list", c.note)
+
+    def test_actions_disabled_names_the_organisation_policy(self):
+        c = by_id(run({f"/repos/{REPO}/actions/permissions": {"enabled": False},
+                       "/orgs/Acme/actions/permissions": {"enabled_repositories": "selected", "allowed_actions": "all"}}))["actions-enabled"]
+        self.assertEqual(c.status, FAIL)
+        self.assertIn("organisation policy: selected", c.detail)
+        self.assertIn("https://github.com/organizations/Acme/settings/actions", c.fix)
+        self.assertIn("Revert", c.fix)
+
+    # SHA pinning
+    SHA = "0123456789abcdef0123456789abcdef01234567"
+
+    def pinning(self, caller_ref, inner, required=True):
+        caller = caller_text(darkfactory_ref=caller_ref)
+        routes = {f"/repos/{REPO}/actions/permissions": {"enabled": True, "allowed_actions": "all", "sha_pinning_required": required},
+                  f"/repos/{REPO}/contents/.github/workflows/dark-factory.yml": {"type": "file", "content": b64(caller)}}
+        if inner is not None:
+            routes["/repos/GuicedEE/DarkFactory/contents/.github/workflows/drive-board.yml"] = {"type": "file", "content": b64(inner)}
+        return by_id(run(routes))["sha-pinning"]
+
+    def test_sha_pinning_cases(self):
+        tagged = "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v7.0.1\n      - uses: ./local\n"
+        pinned = f"jobs:\n  a:\n    steps:\n      - uses: actions/checkout@{self.SHA}  # v7\n      - uses: ./local\n"
+        self.assertEqual(self.pinning("master", tagged, required=False).status, PASS)
+        c = self.pinning("master", tagged)
+        self.assertEqual(c.status, FAIL)
+        self.assertIn("not a full commit SHA", c.detail)
+        self.assertIn("actions/checkout@v7.0.1", c.detail)
+        self.assertIn("Revert", c.fix)
+        c = self.pinning(self.SHA, tagged)
+        self.assertEqual((c.status, "actions/checkout@v7.0.1" in c.detail, "not a full commit SHA" in c.detail), (FAIL, True, False))
+        self.assertEqual(self.pinning(self.SHA, pinned).status, PASS)
+        self.assertEqual(self.pinning(self.SHA, None).status, UNKNOWN)
+        self.assertEqual(by_id(run({f"/repos/{REPO}/actions/permissions": 403}))["sha-pinning"].status, UNKNOWN)
+
+    def test_sha_pinning_required_by_the_organisation_counts_even_when_the_repository_has_actions_off(self):
+        routes = {f"/repos/{REPO}/actions/permissions": {"enabled": False, "sha_pinning_required": False},
+                  "/orgs/Acme/actions/permissions": {"enabled_repositories": "selected", "sha_pinning_required": True},
+                  "/repos/GuicedEE/DarkFactory/contents/.github/workflows/drive-board.yml": {"type": "file", "content": b64("      - uses: actions/checkout@v7\n")}}
+        c = by_id(run(routes))["sha-pinning"]
+        self.assertEqual(c.status, FAIL)
+        self.assertIn("required by the organisation", c.detail)
+        routes["/orgs/Acme/actions/permissions"] = {"enabled_repositories": "all", "sha_pinning_required": False}
+        self.assertEqual(by_id(run(routes))["sha-pinning"].status, PASS)
+        routes["/orgs/Acme/actions/permissions"] = 403
+        c = by_id(run(routes))["sha-pinning"]
+        self.assertEqual(c.status, PASS)
+        self.assertIn("could not be read", c.note)
 
     def test_archived_repository_fails(self):
         c = by_id(run({f"/repos/{REPO}": {"default_branch": BRANCH, "private": True, "archived": True}}))["default-branch"]
@@ -653,14 +701,14 @@ class CheckerTests(unittest.TestCase):
         r = run({f"/repos/{REPO}/actions/permissions": {"enabled": False}})
         d = json.loads(json.dumps(r.as_dict()))
         self.assertEqual((d["ok"], d["exit_code"], d["repository"], d["default_branch"]), (False, 1, REPO, BRANCH))
-        self.assertEqual(d["counts"], {"PASS": 10, "FAIL": 1, "UNKNOWN": 0})
+        self.assertEqual(d["counts"], {"PASS": 11, "FAIL": 1, "UNKNOWN": 0})
         failing = [c for c in d["checks"] if c["status"] == "FAIL"]
         self.assertEqual([c["id"] for c in failing], ["actions-enabled"])
         self.assertIn("fix", failing[0])
         text = r.render()
         self.assertIn("FAIL     actions-enabled", text)
         self.assertIn("fix: ", text)
-        self.assertIn("Result: 10 pass, 1 fail, 0 unknown (exit 1)", text)
+        self.assertIn("Result: 11 pass, 1 fail, 0 unknown (exit 1)", text)
 
     def run_cli(self, argv, client):
         out: list[str] = []
@@ -671,7 +719,7 @@ class CheckerTests(unittest.TestCase):
     def test_cli_exit_codes_and_json(self):
         code, out = self.run_cli(["check", REPO], FakeClient())
         self.assertEqual(code, 0)
-        self.assertIn("Result: 11 pass, 0 fail, 0 unknown (exit 0)", out)
+        self.assertIn("Result: 12 pass, 0 fail, 0 unknown (exit 0)", out)
         code, out = self.run_cli(["check", REPO, "--json"], FakeClient({f"/repos/{REPO}/rulesets": 403}))
         self.assertEqual(code, 2)
         self.assertEqual(json.loads(out)["exit_code"], 2)

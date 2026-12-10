@@ -520,6 +520,15 @@ class _Context:
         self.info_error = ""
         self.default_branch: str | None = None
         self.installation: dict | None = None
+        self.actions_permissions: dict | None = None
+        self._org_actions: tuple[bool, dict | None] | None = None
+
+    def org_actions(self) -> dict | None:
+        """The organisation's Actions policy, or None when it cannot be read (a user account, or no permission). Read once."""
+        if self._org_actions is None:
+            r = self.client.get(f"/orgs/{self.owner}/actions/permissions")
+            self._org_actions = (True, r.body if r.status == 200 and isinstance(r.body, dict) else None)
+        return self._org_actions[1]
 
     def load(self) -> None:
         r = self.client.get(f"/repos/{self.repo}")
@@ -552,16 +561,79 @@ def _check_actions_enabled(ctx: _Context) -> Check:
     if r.status != 200 or not isinstance(r.body, dict):
         return Check("actions-enabled", UNKNOWN, f"Actions settings could not be read ({_unreadable(r)})",
                      note="needs repository Administration: read (or admin access)")
+    ctx.actions_permissions = r.body
     if r.body.get("enabled") is not True:
-        return Check("actions-enabled", FAIL, "GitHub Actions is disabled for this repository",
-                     f"enable it: https://github.com/{ctx.repo}/settings/actions (Actions permissions > Allow actions), or "
-                     f"`gh api -X PUT /repos/{ctx.repo}/actions/permissions -F enabled=true`  (protected: a repository setting)")
+        policy = ""
+        org = ctx.org_actions()
+        if org and org.get("enabled_repositories") in ("selected", "none"):
+            policy = (f" The organisation policy is enabled_repositories={org['enabled_repositories']!r}: add the repository at "
+                      f"https://github.com/organizations/{ctx.owner}/settings/actions (Policies > Selected repositories).")
+        return Check("actions-enabled", FAIL, "GitHub Actions is disabled for this repository" + (
+                     f" (organisation policy: {org['enabled_repositories']})" if policy else ""),
+                     f"protected maintainer step: enable it at https://github.com/{ctx.repo}/settings/actions (Actions permissions > Allow actions)."
+                     + policy + " Revert: set it back.")
     allowed = r.body.get("allowed_actions")
     note = ""
     if allowed == "selected":
         note = ("allowed actions are limited to a selected list: it must include actions/checkout, actions/setup-python, "
                 "actions/setup-node, actions/create-github-app-token and the DarkFactory reusable workflow (not checked)")
     return Check("actions-enabled", PASS, f"Actions is enabled (allowed actions: {allowed})", note=note)
+
+
+_FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
+
+
+def _unpinned_uses(workflow_text: str) -> list[str]:
+    """External ``uses:`` references that are not pinned to a full-length commit SHA."""
+    out = []
+    for m in re.finditer(r"^\s*(?:-\s+)?uses:\s*([^\s#]+)", workflow_text, re.M):
+        ref = m.group(1).strip("'\"")
+        if ref.startswith("./") or ref.startswith("docker://"):
+            continue
+        name, _, version = ref.partition("@")
+        if not _FULL_SHA.match(version):
+            out.append(ref)
+    return out
+
+
+def _check_sha_pinning(ctx: _Context, caller_text: str | None) -> Check:
+    """When the repository or organisation requires actions to be pinned to a full commit SHA, the caller's ``uses:`` and every
+    action the reusable workflow uses must be."""
+    perm = ctx.actions_permissions
+    if perm is None:
+        return Check("sha-pinning", UNKNOWN, "the Actions settings could not be read, so whether SHA pinning is required is not known")
+    org = ctx.org_actions()
+    # A repository with Actions disabled reports false even when its organisation requires pinning, so ask the organisation too.
+    if perm.get("sha_pinning_required") is not True and not (org and org.get("sha_pinning_required") is True):
+        return Check("sha-pinning", PASS, "actions need not be pinned to a full commit SHA",
+                     note="" if org is not None else "the organisation policy could not be read; a repository with Actions disabled reports false even when the organisation requires pinning")
+    where = "the organisation" if org and org.get("sha_pinning_required") is True and perm.get("sha_pinning_required") is not True else "this repository"
+    m = re.search(r"uses:\s*(\S*)/\.github/workflows/drive-board\.yml@(\S+)", caller_text or "")
+    df_repo, ref = (m.group(1), m.group(2)) if m else (DEFAULT_DARKFACTORY_REPO, "master")
+    problems = []
+    if not m:
+        problems.append("there is no caller yet (init pins `master` unless --darkfactory-ref is a full commit SHA)")
+    elif not _FULL_SHA.match(ref):
+        problems.append(f"the caller pins the reusable workflow to `{ref}`, not a full commit SHA")
+    r = ctx.client.get(f"/repos/{df_repo}/contents/.github/workflows/drive-board.yml?ref={ref}")
+    inner: list[str] | None = None
+    if r.status == 200 and isinstance(r.body, dict):
+        try:
+            inner = _unpinned_uses(base64.b64decode(r.body.get("content", "")).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            inner = None
+    if inner:
+        problems.append(f"the reusable workflow at `{ref}` uses actions that are not pinned: {', '.join(sorted(set(inner)))}")
+    fix = (f"protected maintainer decision: either re-run init with --darkfactory-ref <a full 40-character DarkFactory commit SHA> whose "
+           f"drive-board.yml pins every action to a SHA (DarkFactory currently pins them by version tag: docs/actions.md#what-the-maintainer-must-create), "
+           f"or switch off 'Require actions to be pinned to a full-length commit SHA' at https://github.com/{ctx.repo}/settings/actions "
+           f"(organisation policy: https://github.com/organizations/{ctx.owner}/settings/actions). Revert: switch it back on")
+    if problems:
+        return Check("sha-pinning", FAIL, f"SHA pinning is required by {where} and " + "; ".join(problems), fix)
+    if inner is None:
+        return Check("sha-pinning", UNKNOWN, f"SHA pinning is required by {where}; drive-board.yml at `{ref}` could not be read to check its actions "
+                     f"({_unreadable(r)})")
+    return Check("sha-pinning", PASS, f"SHA pinning is required by {where} and the caller and drive-board.yml at `{ref[:12]}` pin every action to a full SHA")
 
 
 def _check_caller(ctx: _Context, path: str, local_text: str | None) -> tuple[Check, str | None]:
@@ -862,7 +934,7 @@ def run_checks(client: Client, repo: str, *, workflow: str = CALLER_PATH, local_
     elif mapping:
         ctx.mapping.update(mapping)
     early = _load_installation(ctx)
-    checks = [default, actions_check, caller, _check_rulesets(ctx), _check_classic(ctx), _check_app_installed(ctx, early),
+    checks = [default, actions_check, _check_sha_pinning(ctx, text), caller, _check_rulesets(ctx), _check_classic(ctx), _check_app_installed(ctx, early),
               _check_app_permissions(ctx), _credential(ctx, "app-id", "DARK_FACTORY_APP_ID"),
               _credential(ctx, "app-private-key", "DARK_FACTORY_APP_PRIVATE_KEY"), _credential(ctx, "codex-key", "CODEX_API_KEY"),
               _check_runner(ctx, runner_labels or [], require_self_hosted)]
