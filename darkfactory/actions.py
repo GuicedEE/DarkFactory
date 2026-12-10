@@ -172,7 +172,7 @@ def report(problems: list[Problem], env: Mapping[str, str], *, stage: str, gh: C
 
     A block is not a failure: it writes the step summary, an error annotation per problem, ``ok=false`` to
     ``GITHUB_OUTPUT`` and ``DF_BLOCKED=true`` to ``GITHUB_ENV`` so later steps are skipped, and posts one Blocked comment
-    on ``DF_TRACKING_ISSUE`` in ``DF_REPOSITORY`` when both are set. The same comment is not posted twice. A failure to
+    on ``DF_TRACKING_ISSUE`` in ``DF_REPOSITORY`` when both are set and this is not a dry run. The same comment is not posted twice. A failure to
     comment is a warning, never an error."""
     _append(env.get("GITHUB_OUTPUT"), f"ok={'false' if problems else 'true'}\n")
     if not problems:
@@ -185,6 +185,9 @@ def report(problems: list[Problem], env: Mapping[str, str], *, stage: str, gh: C
     body = render_blocked_comment(problems, board=board, stage=stage, run_url=run_url, repository=env.get("DF_REPOSITORY", ""))
     _append(env.get("GITHUB_STEP_SUMMARY"), "## Dark Factory is blocked\n\n" + body.split("\n", 1)[1] + "\n")
     _append(env.get("GITHUB_ENV"), "DF_BLOCKED=true\n")
+    if _truthy(env.get("DF_DRY_RUN")):
+        out("dry run: tracking issue not changed; see the step summary")
+        return BLOCKED_EXIT
     repo, issue = (env.get("DF_REPOSITORY") or "").strip(), (env.get("DF_TRACKING_ISSUE") or "").strip()
     if repo and issue.isdigit():
         marker = body.split("\n", 1)[0]

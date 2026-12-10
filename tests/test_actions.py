@@ -157,6 +157,21 @@ class BlockedCommentTests(unittest.TestCase):
             self.assertEqual(report(self.PROBLEMS, env, stage="executor", gh=gh, out=lines.append), actions.BLOCKED_EXIT)
             self.assertFalse([c for c in calls if c[:2] == ["issue", "comment"]])
 
+    def test_dry_run_blocks_without_contacting_a_configured_tracking_issue(self):
+        for stage in ("pre", "tools", "executor"):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as d:
+                files = {k: os.path.join(d, k) for k in ("GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_STEP_SUMMARY")}
+                env = {**files, "DF_DRY_RUN": "true", "DF_BOARD": "13", "DF_REPOSITORY": "o/r",
+                       "DF_TRACKING_ISSUE": "7"}
+                lines = []
+                self.assertEqual(report(self.PROBLEMS, env, stage=stage,
+                                        gh=lambda args: self.fail(f"unexpected GitHub call: {args}"),
+                                        out=lines.append), actions.BLOCKED_EXIT)
+                self.assertTrue(any("tracking issue not changed" in line for line in lines))
+                self.assertIn("ok=false", Path(files["GITHUB_OUTPUT"]).read_text())
+                self.assertIn("DF_BLOCKED=true", Path(files["GITHUB_ENV"]).read_text())
+                self.assertIn("CODEX_API_KEY", Path(files["GITHUB_STEP_SUMMARY"]).read_text())
+
     def test_report_without_tracking_issue_uses_the_summary_only_and_a_comment_failure_is_not_an_error(self):
         lines = []
         self.assertEqual(report(self.PROBLEMS, {}, stage="pre", gh=lambda a: self.fail("no gh call expected"), out=lines.append),

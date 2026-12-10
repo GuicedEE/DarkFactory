@@ -106,6 +106,8 @@ Until labels are set the default is GitHub-hosted only, exactly as before DarkFa
 
 ## Missing secrets: Blocked, not a loop
 
+A dry run reports missing inputs in the run summary and skips execution without posting or looking up a tracking comment.
+
 A preflight reports every missing tool, secret, input and file **by name** before anything else happens:
 
 | Stage | Checks |
