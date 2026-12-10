@@ -1,0 +1,725 @@
+{
+  "complete": true,
+  "fetched_at": "2026-12-10T09:41:52Z",
+  "items": [
+    {
+      "archived": false,
+      "blocked_by": [],
+      "blocker_states": {},
+      "body": "",
+      "estimate": 1.0,
+      "forecast_finish": "2026-12-11",
+      "forecast_start": "2026-12-11",
+      "labels": [
+        "kind: design",
+        "dark-factory",
+        "factory-protocol"
+      ],
+      "number": 286,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P0",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "CLOSED",
+      "status": "Done",
+      "title": "Codify the subagent delivery protocol",
+      "workstream": "Factory architecture"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DevelopmentSuite#286"
+      ],
+      "blocker_states": {
+        "GuicedEE/DevelopmentSuite#286": "CLOSED"
+      },
+      "body": "",
+      "estimate": 1.0,
+      "forecast_finish": null,
+      "forecast_start": null,
+      "labels": [
+        "kind: verification",
+        "dark-factory"
+      ],
+      "number": 287,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "CLOSED",
+      "status": "No Action",
+      "title": "Qualify Symphony project discovery and dispatch against the existing pilot",
+      "workstream": "Symphony"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DevelopmentSuite#287",
+        "GuicedEE/DevelopmentSuite#286"
+      ],
+      "blocker_states": {
+        "GuicedEE/DevelopmentSuite#286": "CLOSED",
+        "GuicedEE/DevelopmentSuite#287": "CLOSED"
+      },
+      "body": "",
+      "estimate": 2.0,
+      "forecast_finish": null,
+      "forecast_start": null,
+      "labels": [
+        "kind: implementation",
+        "dark-factory"
+      ],
+      "number": 288,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "CLOSED",
+      "status": "No Action",
+      "title": "Implement a reusable GitHub Projects V2 tracker adapter",
+      "workstream": "Project graph"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DevelopmentSuite#286"
+      ],
+      "blocker_states": {
+        "GuicedEE/DevelopmentSuite#286": "CLOSED"
+      },
+      "body": "",
+      "estimate": 3.0,
+      "forecast_finish": "2026-12-17",
+      "forecast_start": "2026-12-14",
+      "labels": [
+        "dark-factory",
+        "factory-tooling",
+        "kind: implementation"
+      ],
+      "number": 2,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DarkFactory",
+      "state": "OPEN",
+      "status": "In Progress",
+      "title": "Resolve the ready queue and parallel slices from native blockers",
+      "workstream": "Project graph"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DevelopmentSuite#301",
+        "GuicedEE/DevelopmentSuite#286"
+      ],
+      "blocker_states": {
+        "GuicedEE/DevelopmentSuite#286": "CLOSED",
+        "GuicedEE/DevelopmentSuite#301": "CLOSED"
+      },
+      "body": "",
+      "estimate": 1.0,
+      "forecast_finish": "2026-12-14",
+      "forecast_start": "2026-12-14",
+      "labels": [
+        "kind: design",
+        "dark-factory",
+        "factory-protocol"
+      ],
+      "number": 290,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "OPEN",
+      "status": "In Progress",
+      "title": "Define the subagent brief and evidence contract",
+      "workstream": "Execution infrastructure"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DevelopmentSuite#290",
+        "GuicedEE/DarkFactory#2"
+      ],
+      "blocker_states": {
+        "GuicedEE/DarkFactory#2": "OPEN",
+        "GuicedEE/DevelopmentSuite#290": "OPEN"
+      },
+      "body": "",
+      "estimate": 3.0,
+      "forecast_finish": "2026-12-22",
+      "forecast_start": "2026-12-18",
+      "labels": [
+        "dark-factory",
+        "factory-tooling",
+        "kind: implementation"
+      ],
+      "number": 4,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DarkFactory",
+      "state": "OPEN",
+      "status": "Blocked",
+      "title": "Orchestrate subagent fan-out over the ready queue",
+      "workstream": "Execution infrastructure"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DarkFactory#4",
+        "GuicedEE/DevelopmentSuite#290"
+      ],
+      "blocker_states": {
+        "GuicedEE/DarkFactory#4": "OPEN",
+        "GuicedEE/DevelopmentSuite#290": "OPEN"
+      },
+      "body": "",
+      "estimate": 3.0,
+      "forecast_finish": null,
+      "forecast_start": null,
+      "labels": [
+        "kind: implementation",
+        "dark-factory"
+      ],
+      "number": 292,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "CLOSED",
+      "status": "No Action",
+      "title": "Provision isolated multi-repository workspaces from a source manifest",
+      "workstream": "Workspace management"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DarkFactory#4",
+        "GuicedEE/DevelopmentSuite#290"
+      ],
+      "blocker_states": {
+        "GuicedEE/DarkFactory#4": "OPEN",
+        "GuicedEE/DevelopmentSuite#290": "OPEN"
+      },
+      "body": "",
+      "estimate": 2.0,
+      "forecast_finish": null,
+      "forecast_start": null,
+      "labels": [
+        "kind: implementation",
+        "dark-factory"
+      ],
+      "number": 293,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "CLOSED",
+      "status": "No Action",
+      "title": "Implement non-interactive credential provisioning and renewal",
+      "workstream": "Identity and security"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DevelopmentSuite#293",
+        "GuicedEE/DevelopmentSuite#292",
+        "GuicedEE/DarkFactory#4",
+        "GuicedEE/DevelopmentSuite#287"
+      ],
+      "blocker_states": {
+        "GuicedEE/DarkFactory#4": "OPEN",
+        "GuicedEE/DevelopmentSuite#287": "CLOSED",
+        "GuicedEE/DevelopmentSuite#292": "CLOSED",
+        "GuicedEE/DevelopmentSuite#293": "CLOSED"
+      },
+      "body": "",
+      "estimate": 2.0,
+      "forecast_finish": null,
+      "forecast_start": null,
+      "labels": [
+        "kind: implementation",
+        "dark-factory"
+      ],
+      "number": 294,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "CLOSED",
+      "status": "No Action",
+      "title": "Execute a bounded implementation through Codex App Server",
+      "workstream": "Symphony"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DevelopmentSuite#294",
+        "GuicedEE/DarkFactory#2"
+      ],
+      "blocker_states": {
+        "GuicedEE/DarkFactory#2": "OPEN",
+        "GuicedEE/DevelopmentSuite#294": "CLOSED"
+      },
+      "body": "",
+      "estimate": 3.0,
+      "forecast_finish": null,
+      "forecast_start": null,
+      "labels": [
+        "kind: verification",
+        "dark-factory"
+      ],
+      "number": 295,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "CLOSED",
+      "status": "No Action",
+      "title": "Qualify multi-repository Symphony execution and dependent issue progression",
+      "workstream": "Symphony"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DevelopmentSuite#294"
+      ],
+      "blocker_states": {
+        "GuicedEE/DevelopmentSuite#294": "CLOSED"
+      },
+      "body": "",
+      "estimate": 3.0,
+      "forecast_finish": null,
+      "forecast_start": null,
+      "labels": [
+        "kind: implementation",
+        "dark-factory"
+      ],
+      "number": 296,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "CLOSED",
+      "status": "No Action",
+      "title": "Implement persistent session recovery and bounded remediation",
+      "workstream": "Symphony"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DevelopmentSuite#292",
+        "GuicedEE/DarkFactory#4",
+        "GuicedEE/DarkFactory#2"
+      ],
+      "blocker_states": {
+        "GuicedEE/DarkFactory#2": "OPEN",
+        "GuicedEE/DarkFactory#4": "OPEN",
+        "GuicedEE/DevelopmentSuite#292": "CLOSED"
+      },
+      "body": "",
+      "estimate": 3.0,
+      "forecast_finish": null,
+      "forecast_start": null,
+      "labels": [
+        "kind: implementation",
+        "dark-factory"
+      ],
+      "number": 297,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "CLOSED",
+      "status": "No Action",
+      "title": "Implement resource-aware scheduling and exclusive execution leases",
+      "workstream": "Execution infrastructure"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DevelopmentSuite#286"
+      ],
+      "blocker_states": {
+        "GuicedEE/DevelopmentSuite#286": "CLOSED"
+      },
+      "body": "",
+      "estimate": 1.0,
+      "forecast_finish": "2026-12-14",
+      "forecast_start": "2026-12-14",
+      "labels": [
+        "kind: design",
+        "dark-factory",
+        "factory-verification"
+      ],
+      "number": 298,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "OPEN",
+      "status": "In Progress",
+      "title": "Define independent scenario authoring and ownership",
+      "workstream": "Verification"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DevelopmentSuite#290",
+        "GuicedEE/DevelopmentSuite#298"
+      ],
+      "blocker_states": {
+        "GuicedEE/DevelopmentSuite#290": "OPEN",
+        "GuicedEE/DevelopmentSuite#298": "OPEN"
+      },
+      "body": "",
+      "estimate": 2.0,
+      "forecast_finish": "2026-12-17",
+      "forecast_start": "2026-12-15",
+      "labels": [
+        "kind: implementation",
+        "dark-factory",
+        "factory-verification"
+      ],
+      "number": 299,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "OPEN",
+      "status": "Blocked",
+      "title": "Run independent scenario verification and record evidence receipts",
+      "workstream": "Verification"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DarkFactory#4"
+      ],
+      "blocker_states": {
+        "GuicedEE/DarkFactory#4": "OPEN"
+      },
+      "body": "",
+      "estimate": 2.0,
+      "forecast_finish": "2026-12-24",
+      "forecast_start": "2026-12-23",
+      "labels": [
+        "kind: implementation",
+        "dark-factory",
+        "factory-verification"
+      ],
+      "number": 300,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "OPEN",
+      "status": "Blocked",
+      "title": "Bound failure diagnosis, retry and escalation",
+      "workstream": "Verification"
+    },
+    {
+      "archived": false,
+      "blocked_by": [],
+      "blocker_states": {},
+      "body": "",
+      "estimate": 1.0,
+      "forecast_finish": "2026-12-11",
+      "forecast_start": "2026-12-11",
+      "labels": [
+        "kind: design",
+        "dark-factory",
+        "factory-protocol"
+      ],
+      "number": 301,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P0",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "CLOSED",
+      "status": "Done",
+      "title": "Define direct-push authority and protected-action guardrails",
+      "workstream": "Identity and security"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DevelopmentSuite#301",
+        "GuicedEE/DevelopmentSuite#299",
+        "GuicedEE/DevelopmentSuite#293"
+      ],
+      "blocker_states": {
+        "GuicedEE/DevelopmentSuite#293": "CLOSED",
+        "GuicedEE/DevelopmentSuite#299": "OPEN",
+        "GuicedEE/DevelopmentSuite#301": "CLOSED"
+      },
+      "body": "",
+      "estimate": 3.0,
+      "forecast_finish": null,
+      "forecast_start": null,
+      "labels": [
+        "kind: implementation",
+        "dark-factory"
+      ],
+      "number": 302,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "CLOSED",
+      "status": "No Action",
+      "title": "Implement a scoped, candidate-bound multi-repository publisher",
+      "workstream": "Publication"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DevelopmentSuite#286"
+      ],
+      "blocker_states": {
+        "GuicedEE/DevelopmentSuite#286": "CLOSED"
+      },
+      "body": "",
+      "estimate": 2.0,
+      "forecast_finish": "2026-12-15",
+      "forecast_start": "2026-12-14",
+      "labels": [
+        "dark-factory",
+        "factory-tooling",
+        "kind: implementation"
+      ],
+      "number": 3,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DarkFactory",
+      "state": "OPEN",
+      "status": "In Progress",
+      "title": "Validate board completeness before work is dispatched",
+      "workstream": "Project graph"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DevelopmentSuite#299",
+        "GuicedEE/DevelopmentSuite#297",
+        "GuicedEE/DarkFactory#4",
+        "GuicedEE/DevelopmentSuite#290"
+      ],
+      "blocker_states": {
+        "GuicedEE/DarkFactory#4": "OPEN",
+        "GuicedEE/DevelopmentSuite#290": "OPEN",
+        "GuicedEE/DevelopmentSuite#297": "CLOSED",
+        "GuicedEE/DevelopmentSuite#299": "OPEN"
+      },
+      "body": "",
+      "estimate": 3.0,
+      "forecast_finish": null,
+      "forecast_start": null,
+      "labels": [
+        "kind: implementation",
+        "dark-factory"
+      ],
+      "number": 304,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "CLOSED",
+      "status": "No Action",
+      "title": "Implement equivalent local and self-hosted CI executor adapters",
+      "workstream": "Hybrid execution"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DarkFactory#4"
+      ],
+      "blocker_states": {
+        "GuicedEE/DarkFactory#4": "OPEN"
+      },
+      "body": "",
+      "estimate": 2.0,
+      "forecast_finish": "2026-12-24",
+      "forecast_start": "2026-12-23",
+      "labels": [
+        "dark-factory",
+        "factory-tooling",
+        "kind: implementation"
+      ],
+      "number": 1,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P2",
+      "repo": "GuicedEE/DarkFactory",
+      "state": "OPEN",
+      "status": "Blocked",
+      "title": "Record a run ledger of progress, cost and human interventions",
+      "workstream": "Observability"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DevelopmentSuite#308",
+        "GuicedEE/DevelopmentSuite#307"
+      ],
+      "blocker_states": {
+        "GuicedEE/DevelopmentSuite#307": "OPEN",
+        "GuicedEE/DevelopmentSuite#308": "OPEN"
+      },
+      "body": "",
+      "estimate": 2.0,
+      "forecast_finish": null,
+      "forecast_start": null,
+      "labels": [
+        "kind: design",
+        "dark-factory"
+      ],
+      "number": 309,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P3",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "CLOSED",
+      "status": "No Action",
+      "title": "Evaluate extensible factory integration for future developer tooling",
+      "workstream": "Factory qualification"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DevelopmentSuite#307"
+      ],
+      "blocker_states": {
+        "GuicedEE/DevelopmentSuite#307": "OPEN"
+      },
+      "body": "",
+      "estimate": 1.0,
+      "forecast_finish": "2026-12-30",
+      "forecast_start": "2026-12-30",
+      "labels": [
+        "kind: implementation",
+        "dark-factory",
+        "factory-docs"
+      ],
+      "number": 308,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P2",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "OPEN",
+      "status": "Blocked",
+      "title": "Publish the factory operator guide",
+      "workstream": "Documentation"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DevelopmentSuite#304",
+        "GuicedEE/DevelopmentSuite#297"
+      ],
+      "blocker_states": {
+        "GuicedEE/DevelopmentSuite#297": "CLOSED",
+        "GuicedEE/DevelopmentSuite#304": "CLOSED"
+      },
+      "body": "",
+      "estimate": 3.0,
+      "forecast_finish": null,
+      "forecast_start": null,
+      "labels": [
+        "kind: implementation",
+        "dark-factory"
+      ],
+      "number": 305,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P2",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "CLOSED",
+      "status": "No Action",
+      "title": "Implement optional GitHub-hosted burst execution and minute-budget routing",
+      "workstream": "Hybrid execution"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DarkFactory#1",
+        "GuicedEE/DarkFactory#3",
+        "GuicedEE/DevelopmentSuite#300",
+        "GuicedEE/DevelopmentSuite#299",
+        "GuicedEE/DarkFactory#4"
+      ],
+      "blocker_states": {
+        "GuicedEE/DarkFactory#1": "OPEN",
+        "GuicedEE/DarkFactory#3": "OPEN",
+        "GuicedEE/DarkFactory#4": "OPEN",
+        "GuicedEE/DevelopmentSuite#299": "OPEN",
+        "GuicedEE/DevelopmentSuite#300": "OPEN"
+      },
+      "body": "",
+      "estimate": 2.0,
+      "forecast_finish": "2026-12-29",
+      "forecast_start": "2026-12-28",
+      "labels": [
+        "kind: verification",
+        "dark-factory",
+        "factory-qualification"
+      ],
+      "number": 307,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "OPEN",
+      "status": "Blocked",
+      "title": "Qualify an unattended run on a real board slice",
+      "workstream": "Factory qualification"
+    },
+    {
+      "archived": false,
+      "blocked_by": [],
+      "blocker_states": {},
+      "body": "",
+      "estimate": null,
+      "forecast_finish": null,
+      "forecast_start": null,
+      "labels": [
+        "agent-docs-only"
+      ],
+      "number": 283,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": null,
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "CLOSED",
+      "status": "Done",
+      "title": "Symphony dispatch pilot for JWebMP Test Quality",
+      "workstream": "Symphony"
+    },
+    {
+      "archived": false,
+      "blocked_by": [],
+      "blocker_states": {},
+      "body": "",
+      "estimate": null,
+      "forecast_finish": null,
+      "forecast_start": null,
+      "labels": [
+        "jwebmp-test-quality",
+        "test-inventory"
+      ],
+      "number": 69,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": null,
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "CLOSED",
+      "status": "Done",
+      "title": "Reconcile archived JWebMP repos with current plugin owners",
+      "workstream": "Symphony"
+    }
+  ],
+  "owner": "GuicedEE",
+  "project": 13
+}

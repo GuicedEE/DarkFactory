@@ -1,0 +1,96 @@
+{
+  "complete": true,
+  "fetched_at": "2026-12-10T00:00:00Z",
+  "items": [
+    {
+      "archived": false,
+      "blocked_by": [
+        "o/r#3"
+      ],
+      "blocker_states": {
+        "o/r#3": "OPEN"
+      },
+      "body": "",
+      "estimate": null,
+      "forecast_finish": null,
+      "forecast_start": null,
+      "labels": [],
+      "number": 1,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": null,
+      "repo": "o/r",
+      "state": "OPEN",
+      "status": "Ready",
+      "title": "item 1",
+      "workstream": null
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "o/r#1"
+      ],
+      "blocker_states": {
+        "o/r#1": "OPEN"
+      },
+      "body": "",
+      "estimate": null,
+      "forecast_finish": null,
+      "forecast_start": null,
+      "labels": [],
+      "number": 2,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": null,
+      "repo": "o/r",
+      "state": "OPEN",
+      "status": "Ready",
+      "title": "item 2",
+      "workstream": null
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "o/r#2"
+      ],
+      "blocker_states": {
+        "o/r#2": "OPEN"
+      },
+      "body": "",
+      "estimate": null,
+      "forecast_finish": null,
+      "forecast_start": null,
+      "labels": [],
+      "number": 3,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": null,
+      "repo": "o/r",
+      "state": "OPEN",
+      "status": "Ready",
+      "title": "item 3",
+      "workstream": null
+    },
+    {
+      "archived": false,
+      "blocked_by": [],
+      "blocker_states": {},
+      "body": "",
+      "estimate": null,
+      "forecast_finish": null,
+      "forecast_start": null,
+      "labels": [],
+      "number": 4,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": null,
+      "repo": "o/r",
+      "state": "OPEN",
+      "status": "Ready",
+      "title": "item 4",
+      "workstream": null
+    }
+  ],
+  "owner": "o",
+  "project": 1
+}

@@ -1,0 +1,378 @@
+{
+  "complete": true,
+  "fetched_at": "2026-12-10T09:41:51Z",
+  "items": [
+    {
+      "archived": false,
+      "blocked_by": [],
+      "blocker_states": {},
+      "body": "## Goal\nProve the GuicedEE `destroy()` \u2192 initialize path for this area, within one process. Verify settings A \u2192 operation \u2192 destroy \u2192 settings B \u2192 operation rather than relaunching the process.\n\n## Acceptance\nUse the DevelopmentSuite reactor and GuicedEE module inventory as the coverage baseline, not the TCK list. Account for every module: direct runtime ownership, verified integration, or explicit non-runtime/not-applicable reasoning. Record startup and teardown hooks, async completion, mutable/static state, owned versus borrowed resources, fixture owner and evidence link. Cover default, optional, disabled and vendor-backed configurations. Flag unsupported targets explicitly.\n\nRecord exact revisions, fixture commands and results on this issue. Use disposable fixtures and never delete real data. Treat optional or unsupported cases as explicit applicability decisions, not passes.\n\n[GuicedEE lifecycle board](https://github.com/orgs/GuicedEE/projects/10)\n",
+      "estimate": 2.0,
+      "forecast_finish": "2026-12-08",
+      "forecast_start": "2026-12-07",
+      "labels": [
+        "lifecycle-inventory",
+        "guicedee-lifecycle"
+      ],
+      "number": 62,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P0",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "CLOSED",
+      "status": "Done",
+      "title": "Map GuicedEE lifecycle ownership and reset coverage",
+      "workstream": "Lifecycle Foundation"
+    },
+    {
+      "archived": false,
+      "blocked_by": [],
+      "blocker_states": {},
+      "body": "## Goal\nProve the GuicedEE `destroy()` \u2192 initialize path for this area, within one process. Verify settings A \u2192 operation \u2192 destroy \u2192 settings B \u2192 operation rather than relaunching the process.\n\n## Acceptance\nRun fresh application/request contexts across cycles with distinct config and implementations. Verify exactly-once disposal and observer delivery, no stale proxies or extension metadata, and no request/context leakage after failed startup. Consume applicable CDI TCK evidence without treating it as the reset test.\n\nRecord exact revisions, fixture commands and results on this issue. Use disposable fixtures and never delete real data. Treat optional or unsupported cases as explicit applicability decisions, not passes.\n\n[GuicedEE lifecycle board](https://github.com/orgs/GuicedEE/projects/10)\n",
+      "estimate": 3.0,
+      "forecast_finish": "2026-12-09",
+      "forecast_start": "2026-12-07",
+      "labels": [
+        "lifecycle-verification",
+        "guicedee-lifecycle"
+      ],
+      "number": 7,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/GuicedCDI",
+      "state": "CLOSED",
+      "status": "Done",
+      "title": "Reset CDI scopes, caches and startup/shutdown observers",
+      "workstream": "Runtime & Configuration"
+    },
+    {
+      "archived": false,
+      "blocked_by": [],
+      "blocker_states": {},
+      "body": "## Goal\nProve the GuicedEE `destroy()` \u2192 initialize path for this area, within one process. Verify settings A \u2192 operation \u2192 destroy \u2192 settings B \u2192 operation rather than relaunching the process.\n\n## Acceptance\nRun setup with different configuration sources, profiles and precedence in cycles A and B, including removed properties. Check providers, converters, overrides, snapshots, listeners, classloader references, and failure rollback. Verify RuntimeAutoconfigure and Client/Inject configuration hooks, discovery registrations, scan versus SPI and packaged JPMS behavior. Verify no stale config or credentials are retained or logged.\n\nRecord exact revisions, fixture commands and results on this issue. Use disposable fixtures and never delete real data. Treat optional or unsupported cases as explicit applicability decisions, not passes.\n\n[GuicedEE lifecycle board](https://github.com/orgs/GuicedEE/projects/10)\n",
+      "estimate": 3.0,
+      "forecast_finish": "2026-12-09",
+      "forecast_start": "2026-12-07",
+      "labels": [
+        "lifecycle-verification",
+        "guicedee-lifecycle"
+      ],
+      "number": 3,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/microprofile-config",
+      "state": "CLOSED",
+      "status": "Done",
+      "title": "Rebuild configuration and runtime auto-configuration on restart",
+      "workstream": "Runtime & Configuration"
+    },
+    {
+      "archived": false,
+      "blocked_by": [],
+      "blocker_states": {},
+      "body": "## Goal\nProve the GuicedEE `destroy()` \u2192 initialize path for this area, within one process. Verify settings A \u2192 operation \u2192 destroy \u2192 settings B \u2192 operation rather than relaunching the process.\n\n## Acceptance\nExercise the public Guiced setup entry point with configuration A, await readiness, use DI, destroy, and initialize again with configuration B in the same JVM. Assert a fresh injector, singleton and readiness generation; only B is active; stale handles cannot mutate B. Cover destroy before setup, repeated/concurrent destroy, initialization during teardown, shutdown-hook ownership, failure and retry after partial startup, failing/timeout destroy hooks, deterministic ordering and completion. Document the guarantee and any deliberately unsupported concurrency behavior on the public API.\n\nRecord exact revisions, fixture commands and results on this issue. Use disposable fixtures and never delete real data. Treat optional or unsupported cases as explicit applicability decisions, not passes.\n\n[GuicedEE lifecycle board](https://github.com/orgs/GuicedEE/projects/10)\n",
+      "estimate": 4.0,
+      "forecast_finish": "2026-12-10",
+      "forecast_start": "2026-12-07",
+      "labels": [
+        "lifecycle-verification",
+        "guicedee-lifecycle"
+      ],
+      "number": 7,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P0",
+      "repo": "GuicedEE/GuicedInjection",
+      "state": "CLOSED",
+      "status": "Done",
+      "title": "Prove the same-JVM destroy and re-initialize contract",
+      "workstream": "Lifecycle Foundation"
+    },
+    {
+      "archived": false,
+      "blocked_by": [],
+      "blocker_states": {},
+      "body": "## Goal\nProve the GuicedEE `destroy()` \u2192 initialize path for this area, within one process. Verify settings A \u2192 operation \u2192 destroy \u2192 settings B \u2192 operation rather than relaunching the process.\n\n## Acceptance\nExercise Web, REST, Rest Client, WebSockets, GraphQL, WebServices, MCP, OpenAPI and Swagger UI where enabled. Rebind applicable ports, regenerate route/provider metadata, verify connections and pending streams close, and ensure security/routing and settings from A do not survive into B.\n\nRecord exact revisions, fixture commands and results on this issue. Use disposable fixtures and never delete real data. Treat optional or unsupported cases as explicit applicability decisions, not passes.\n\n[GuicedEE lifecycle board](https://github.com/orgs/GuicedEE/projects/10)\n",
+      "estimate": 3.0,
+      "forecast_finish": "2026-12-11",
+      "forecast_start": "2026-12-09",
+      "labels": [
+        "lifecycle-verification",
+        "guicedee-lifecycle"
+      ],
+      "number": 4,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/GuicedVertxWeb",
+      "state": "CLOSED",
+      "status": "Done",
+      "title": "Restart web listeners, routes and clients without stale state",
+      "workstream": "Web & Clients"
+    },
+    {
+      "archived": false,
+      "blocked_by": [],
+      "blocker_states": {},
+      "body": "## Goal\nProve the GuicedEE `destroy()` \u2192 initialize path for this area, within one process. Verify settings A \u2192 operation \u2192 destroy \u2192 settings B \u2192 operation rather than relaunching the process.\n\n## Acceptance\nCoordinate owner-repo evidence for Kafka, RabbitMQ, IBM MQ, mail, Cerial and applicable integration adapters. Exercise verified disposable fixtures, changed destinations/config, unsubscribe and reconnect, and prove one consumer/handler in B. Include failed-start and optional/disabled behavior; mark any vendor fixture gap rather than passing an untested adapter.\n\nRecord exact revisions, fixture commands and results on this issue. Use disposable fixtures and never delete real data. Treat optional or unsupported cases as explicit applicability decisions, not passes.\n\n[GuicedEE lifecycle board](https://github.com/orgs/GuicedEE/projects/10)\n",
+      "estimate": 4.0,
+      "forecast_finish": "2026-12-17",
+      "forecast_start": "2026-12-11",
+      "labels": [
+        "lifecycle-verification",
+        "guicedee-lifecycle"
+      ],
+      "number": 2,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/GuicedKafka",
+      "state": "CLOSED",
+      "status": "Done",
+      "title": "Verify broker, serial and integration adapters across reset cycles",
+      "workstream": "Data & Integrations"
+    },
+    {
+      "archived": false,
+      "blocked_by": [],
+      "blocker_states": {},
+      "body": "## Goal\nProve the GuicedEE `destroy()` \u2192 initialize path for this area, within one process. Verify settings A \u2192 operation \u2192 destroy \u2192 settings B \u2192 operation rather than relaunching the process.\n\n## Acceptance\nRun applicable SQL/reactive persistence and supported optional provider fixtures with different settings across cycles. Verify owned session factories, pools and transactions close, borrowed resources are preserved, stale sessions cannot cross generations, and test data survives an ordinary destroy. Explicitly separate lifecycle reset from a destructive data reset.\n\nRecord exact revisions, fixture commands and results on this issue. Use disposable fixtures and never delete real data. Treat optional or unsupported cases as explicit applicability decisions, not passes.\n\n[GuicedEE lifecycle board](https://github.com/orgs/GuicedEE/projects/10)\n",
+      "estimate": 4.0,
+      "forecast_finish": "2026-12-10",
+      "forecast_start": "2026-12-07",
+      "labels": [
+        "lifecycle-verification",
+        "guicedee-lifecycle"
+      ],
+      "number": 4,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/GuicedVertxPersistence",
+      "state": "CLOSED",
+      "status": "Done",
+      "title": "Reset persistence infrastructure without deleting application data",
+      "workstream": "Data & Integrations"
+    },
+    {
+      "archived": false,
+      "blocked_by": [],
+      "blocker_states": {},
+      "body": "## Goal\nProve the GuicedEE `destroy()` \u2192 initialize path for this area, within one process. Verify settings A \u2192 operation \u2192 destroy \u2192 settings B \u2192 operation rather than relaunching the process.\n\n## Acceptance\nCover owned and caller-supplied instances, verticles, worker pools, event-bus handlers, subscriptions, timers and context propagation. Await bounded teardown; verify quiescence, no duplicate callbacks or leaked threads, and a fresh usable instance with changed settings in cycle B.\n\nRecord exact revisions, fixture commands and results on this issue. Use disposable fixtures and never delete real data. Treat optional or unsupported cases as explicit applicability decisions, not passes.\n\n[GuicedEE lifecycle board](https://github.com/orgs/GuicedEE/projects/10)\n",
+      "estimate": 3.0,
+      "forecast_finish": "2026-12-09",
+      "forecast_start": "2026-12-07",
+      "labels": [
+        "lifecycle-verification",
+        "guicedee-lifecycle"
+      ],
+      "number": 7,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/Guiced-Vert.x",
+      "state": "CLOSED",
+      "status": "Done",
+      "title": "Close owned Vert.x resources and recreate event-loop state",
+      "workstream": "Runtime & Configuration"
+    },
+    {
+      "archived": false,
+      "blocked_by": [],
+      "blocker_states": {},
+      "body": "## Goal\nProve the GuicedEE `destroy()` \u2192 initialize path for this area, within one process. Verify settings A \u2192 operation \u2192 destroy \u2192 settings B \u2192 operation rather than relaunching the process.\n\n## Acceptance\nCover Service Registry, Service Discovery, Consul and Consul Service Resolver, and Hazelcast integration with the owning repos. Assert owned registrations, leases, watches and caches are cleaned up or reconciled, externally owned state is preserved, and endpoints and credentials rotate across cycles without stale advertisements.\n\nRecord exact revisions, fixture commands and results on this issue. Use disposable fixtures and never delete real data. Treat optional or unsupported cases as explicit applicability decisions, not passes.\n\n[GuicedEE lifecycle board](https://github.com/orgs/GuicedEE/projects/10)\n",
+      "estimate": 3.0,
+      "forecast_finish": "2026-12-14",
+      "forecast_start": "2026-12-10",
+      "labels": [
+        "lifecycle-verification",
+        "guicedee-lifecycle"
+      ],
+      "number": 2,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/ServiceRegistry",
+      "state": "CLOSED",
+      "status": "Done",
+      "title": "Reconcile service registration, discovery and cache state after restart",
+      "workstream": "Data & Integrations"
+    },
+    {
+      "archived": false,
+      "blocked_by": [],
+      "blocker_states": {},
+      "body": "## Goal\nProve the GuicedEE `destroy()` \u2192 initialize path for this area, within one process. Verify settings A \u2192 operation \u2192 destroy \u2192 settings B \u2192 operation rather than relaunching the process.\n\n## Acceptance\nCoordinate telemetry, metrics, health, JWT and fault-tolerance owners. Check providers/exporters, scheduled checks, gauge or policy registries and key/resolver caches for clean replacement, bounded shutdown and no double registration. Use changed settings while keeping externally provided globals intact.\n\nRecord exact revisions, fixture commands and results on this issue. Use disposable fixtures and never delete real data. Treat optional or unsupported cases as explicit applicability decisions, not passes.\n\n[GuicedEE lifecycle board](https://github.com/orgs/GuicedEE/projects/10)\n",
+      "estimate": 3.0,
+      "forecast_finish": "2026-12-14",
+      "forecast_start": "2026-12-10",
+      "labels": [
+        "lifecycle-verification",
+        "guicedee-lifecycle"
+      ],
+      "number": 5,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/GuicedTelemetry",
+      "state": "CLOSED",
+      "status": "Done",
+      "title": "Reset observability, health, security and fault-tolerance state",
+      "workstream": "Runtime & Configuration"
+    },
+    {
+      "archived": false,
+      "blocked_by": [],
+      "blocker_states": {},
+      "body": "## Goal\nProve the GuicedEE `destroy()` \u2192 initialize path for this area, within one process. Verify settings A \u2192 operation \u2192 destroy \u2192 settings B \u2192 operation rather than relaunching the process.\n\n## Acceptance\nAudit lifecycle-bearing Services and Representations integrations, serializers/provider caches, scanner/SPI discovery and Kotlin entry points. Run changed-provider/classloader cycles where supported. Record BOM/Parent/build-only components as not applicable only with rationale, and exercise applicable packaged dependencies in DevelopmentSuite.\n\nRecord exact revisions, fixture commands and results on this issue. Use disposable fixtures and never delete real data. Treat optional or unsupported cases as explicit applicability decisions, not passes.\n\n[GuicedEE lifecycle board](https://github.com/orgs/GuicedEE/projects/10)\n",
+      "estimate": 3.0,
+      "forecast_finish": "2026-12-14",
+      "forecast_start": "2026-12-10",
+      "labels": [
+        "lifecycle-verification",
+        "guicedee-lifecycle"
+      ],
+      "number": 172,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/Services",
+      "state": "CLOSED",
+      "status": "Done",
+      "title": "Verify service wrappers, representations and discovery caches across reset",
+      "workstream": "Runtime & Configuration"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DevelopmentSuite#63"
+      ],
+      "blocker_states": {
+        "GuicedEE/DevelopmentSuite#63": "CLOSED"
+      },
+      "body": "## Goal\nProve the GuicedEE `destroy()` \u2192 initialize path for this area, within one process. Verify settings A \u2192 operation \u2192 destroy \u2192 settings B \u2192 operation rather than relaunching the process.\n\n## Acceptance\nPublish a tested example showing initialize, await readiness, destroy, configure differently and initialize again in one process. Document resource ownership, failure and concurrency guarantees, static versus per-cycle settings, and runtime-specific caveats; cite evidence and distinguish ordinary cleanup from deleting application data.\n\nRecord exact revisions, fixture commands and results on this issue. Use disposable fixtures and never delete real data. Treat optional or unsupported cases as explicit applicability decisions, not passes.\n\n[GuicedEE lifecycle board](https://github.com/orgs/GuicedEE/projects/10)\n",
+      "estimate": 2.0,
+      "forecast_finish": "2026-12-24",
+      "forecast_start": "2026-12-23",
+      "labels": [
+        "guicedee-lifecycle",
+        "lifecycle-docs"
+      ],
+      "number": 16,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P2",
+      "repo": "GuicedEE/Website",
+      "state": "CLOSED",
+      "status": "Done",
+      "title": "Document supported in-process reset and setup configuration",
+      "workstream": "Documentation"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/Services#172",
+        "GuicedEE/GuicedTelemetry#5",
+        "GuicedEE/ServiceRegistry#2",
+        "GuicedEE/Guiced-Vert.x#7",
+        "GuicedEE/GuicedVertxPersistence#4",
+        "GuicedEE/GuicedKafka#2",
+        "GuicedEE/GuicedVertxWeb#4",
+        "GuicedEE/GuicedInjection#7",
+        "GuicedEE/microprofile-config#3",
+        "GuicedEE/GuicedCDI#7",
+        "GuicedEE/DevelopmentSuite#62"
+      ],
+      "blocker_states": {
+        "GuicedEE/DevelopmentSuite#62": "CLOSED",
+        "GuicedEE/Guiced-Vert.x#7": "CLOSED",
+        "GuicedEE/GuicedCDI#7": "CLOSED",
+        "GuicedEE/GuicedInjection#7": "CLOSED",
+        "GuicedEE/GuicedKafka#2": "CLOSED",
+        "GuicedEE/GuicedTelemetry#5": "CLOSED",
+        "GuicedEE/GuicedVertxPersistence#4": "CLOSED",
+        "GuicedEE/GuicedVertxWeb#4": "CLOSED",
+        "GuicedEE/ServiceRegistry#2": "CLOSED",
+        "GuicedEE/Services#172": "CLOSED",
+        "GuicedEE/microprofile-config#3": "CLOSED"
+      },
+      "body": "## Goal\nProve the GuicedEE `destroy()` \u2192 initialize path for this area, within one process. Verify settings A \u2192 operation \u2192 destroy \u2192 settings B \u2192 operation rather than relaunching the process.\n\n## Acceptance\nProvide a repeatable same-process fixture and CI matrix over supported JVM JPMS class discovery modes and supported native packaging (explicit applicability for browser-only targets). Record exact revisions/artifacts, setup A/B, clean baseline and post-destroy resource counts, negative paths and cleanup. Use representative examples and all module-owner evidence; add docs for sequencing, configuration ownership and retry semantics. No production systems or data.\n\nRecord exact revisions, fixture commands and results on this issue. Use disposable fixtures and never delete real data. Treat optional or unsupported cases as explicit applicability decisions, not passes.\n\n[GuicedEE lifecycle board](https://github.com/orgs/GuicedEE/projects/10)\n",
+      "estimate": 3.0,
+      "forecast_finish": "2026-12-22",
+      "forecast_start": "2026-12-18",
+      "labels": [
+        "lifecycle-acceptance",
+        "guicedee-lifecycle"
+      ],
+      "number": 63,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P0",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "CLOSED",
+      "status": "Done",
+      "title": "Run the framework reset acceptance matrix on packaged artifacts",
+      "workstream": "Quality & Acceptance"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/MicroProfile-TCK#8",
+        "GuicedEE/MicroProfile-TCK#9"
+      ],
+      "blocker_states": {
+        "GuicedEE/MicroProfile-TCK#8": "OPEN",
+        "GuicedEE/MicroProfile-TCK#9": "OPEN"
+      },
+      "body": "<!-- guiced-mp-tck:lifecycle -->\n## Outcome\n\nSupport multiple deployments and reliable teardown.\n\n## Inputs and scope\n\nOwning repository is `GuicedEE/MicroProfile-TCK`. The initial forecast allocates one working day on **03 December 2026**.\n\nBuild on the isolated worker and JPMS inputs. Exercise manual and automatic Arquillian deployments, two archives in one class, sequential deploy/undeploy, parallel isolated ports and startup errors. Use process ownership to handle terminal Guiced shutdown and ensure reliable cleanup after timeouts.\n\n## Dependencies\n\n- [MicroProfile-TCK #9](https://github.com/GuicedEE/MicroProfile-TCK/issues/9) \u2014 Isolate each TCK deployment archive from the runner\n- [MicroProfile-TCK #8](https://github.com/GuicedEE/MicroProfile-TCK/issues/8) \u2014 Resolve the real Guiced runtime graph for each suite\n\n## Acceptance and evidence\n\n- [ ] Two deployments exhibit separate scopes/resources and remain addressable through their own metadata. A second deployment after shutdown works, errors propagate, and fixture checks prove worker/port/temp-file cleanup after both normal and failed runs.\n- [ ] Link the candidate commit, toolchain, run ID and reproducible evidence. For a suite run, include selection totals, raw results and a disposition for each incomplete case.\n\n## Agentic handoff\n\nMake authorized code changes directly on the owning repository\u2019s default branch. Run the required checks for the default-branch commit using any pinned inputs specified in this issue. Link the tested commit, exact commands and environment, raw results, and any downstream default-branch commits here. Record any missing input or unresolved required case on a linked blocking issue. Follow existing branch and release permissions.\n\n[Arquillian adapter](https://github.com/GuicedEE/MicroProfile-TCK/tree/10d88b27e41c9b53908bdb3a14da0fcc71c29351/harness) \u00b7 [Work register](https://github.com/GuicedEE/MicroProfile-TCK/blob/10d88b27e41c9b53908bdb3a14da0fcc71c29351/reports/WORK_REGISTER.md) \u00b7 [Execution follow-up](https://github.com/GuicedEE/MicroProfile-TCK/blob/10d88b27e41c9b53908bdb3a14da0fcc71c29351/reports/execution-followup-2026-10-23/README.md) \u00b7 [TCK closeout](https://github.com/GuicedEE/MicroProfile-TCK/issues/2) \u00b7 [Guiced MicroProfile TCK project](https://github.com/orgs/GuicedEE/projects/7)\n",
+      "estimate": 2.0,
+      "forecast_finish": "2026-12-22",
+      "forecast_start": "2026-12-21",
+      "labels": [
+        "lifecycle-acceptance",
+        "guicedee-lifecycle"
+      ],
+      "number": 10,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P2",
+      "repo": "GuicedEE/MicroProfile-TCK",
+      "state": "OPEN",
+      "status": "Blocked",
+      "title": "Support multiple deployments and reliable teardown",
+      "workstream": "Quality & Acceptance"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/Website#16",
+        "GuicedEE/DevelopmentSuite#63"
+      ],
+      "blocker_states": {
+        "GuicedEE/DevelopmentSuite#63": "CLOSED",
+        "GuicedEE/Website#16": "CLOSED"
+      },
+      "body": "## Outcome\nClose out GuicedEE's framework-wide same-process destroy and re-initialize support. This is separate from the MicroProfile TCK project.\n\n## Scope and acceptance evidence\n- Every GuicedEE runtime module has an owner and a reproduced reset result or a justified applicability decision.\n- Run configuration A \u2192 normal operation \u2192 bounded destroy \u2192 configuration B \u2192 normal operation in one process. Prove isolation between generations, failure recovery and resource cleanup while preserving durable data and caller-owned resources.\n- Require the packaged JVM/JPMS and supported native acceptance matrix and the public setup/reset guide before closing. Record revisions, exact commands, input evidence and remaining exclusions.\n- Track the work as native sub-issues. Use native blocked-by links for actual prerequisites; module verifications can proceed independently. TCK teardown stays under its existing TCK parent and is linked as related evidence.\n\n[GuicedEE lifecycle project](https://github.com/orgs/GuicedEE/projects/10) \u00b7 [TCK teardown](https://github.com/GuicedEE/MicroProfile-TCK/issues/10)",
+      "estimate": 1.0,
+      "forecast_finish": "2026-12-28",
+      "forecast_start": "2026-12-28",
+      "labels": [
+        "lifecycle-acceptance",
+        "guicedee-lifecycle"
+      ],
+      "number": 64,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P0",
+      "repo": "GuicedEE/DevelopmentSuite",
+      "state": "CLOSED",
+      "status": "Done",
+      "title": "Close out GuicedEE destroy and re-initialize support",
+      "workstream": "Quality & Acceptance"
+    }
+  ],
+  "owner": "GuicedEE",
+  "project": 10
+}
