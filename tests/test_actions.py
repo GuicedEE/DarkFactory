@@ -261,7 +261,8 @@ class WorkflowInvariantTests(unittest.TestCase):
     def test_permissions_are_declared_and_minimal(self):
         self.assertRegex(self.text, r"(?m)^permissions:\n  contents: read$")
         self.assertRegex(self.text, r"(?m)^    permissions:\n      contents: read\n      issues: write$")
-        self.assertRegex(self.caller, r"(?m)^permissions:\n  contents: read\n  issues: write$")
+        # the caller also declares actions: write, for the successor job only (DarkFactory#15)
+        self.assertRegex(self.caller, r"(?m)^permissions:\n  contents: read\n  issues: write\n  actions: write$")
         for text in (self.text, self.caller):
             self.assertNotIn("write-all", text)
 
@@ -367,7 +368,19 @@ class WorkflowInvariantTests(unittest.TestCase):
         self.assertEqual(wf["permissions"], {"contents": "read"})
         caller = yaml.safe_load(self.caller)
         self.assertEqual(sorted(caller.get("on", caller.get(True))), ["issues", "schedule", "workflow_dispatch"])
-        self.assertEqual(list(wf["jobs"]), ["choose-runner", "drive"])
+        self.assertEqual(list(wf["jobs"]), ["choose-runner", "drive", "successor"])
+        successor = wf["jobs"]["successor"]
+        self.assertEqual(successor["permissions"], {"contents": "read", "actions": "write"})
+        self.assertEqual(successor["needs"], "drive")
+        self.assertEqual(successor["if"], "needs.drive.outputs.dispatch == 'true'")
+        self.assertNotIn("concurrency", successor)
+        self.assertNotIn("actions", wf["jobs"]["drive"]["permissions"])
+        self.assertEqual(sorted(wf["jobs"]["drive"]["outputs"]), ["dispatch", "next-generation", "stop"])
+        for name, default in (("max-slices", 0), ("time-budget-minutes", 0), ("failure-budget", 3), ("generation", "1"), ("max-generation", 20)):
+            self.assertEqual(wf.get("on", wf.get(True))["workflow_call"]["inputs"][name]["default"], default, name)
+        dispatch_inputs = caller["on"]["workflow_dispatch"]["inputs"] if "on" in caller else caller[True]["workflow_dispatch"]["inputs"]
+        self.assertEqual(sorted(dispatch_inputs), ["dry-run", "generation", "runner-mode"])
+        self.assertEqual(caller["permissions"], {"contents": "read", "issues": "write", "actions": "write"})
         choose = wf["jobs"]["choose-runner"]
         self.assertEqual(choose["runs-on"], "ubuntu-latest")
         self.assertEqual(wf["jobs"]["drive"]["needs"], "choose-runner")
@@ -388,6 +401,69 @@ class WorkflowInvariantTests(unittest.TestCase):
         others = [s for s in wf["jobs"]["drive"]["steps"] if s.get("id") != "executor"]
         self.assertFalse([s for s in others if "CODEX_API_KEY" in str(s)])
         self.assertNotIn("CODEX_API_KEY", str(wf["jobs"]["drive"].get("env", {})))
+
+
+class DriveWorkflowTests(unittest.TestCase):
+    """DarkFactory#15: the keep-working loop in the workflow files."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = WORKFLOW.read_text(encoding="utf-8")
+        cls.caller = CALLER.read_text(encoding="utf-8")
+
+    def test_the_drive_replaces_the_bare_orchestrator_in_the_executor_step_and_only_there(self):
+        _, steps = actions._steps(self.text)
+        executor = [s for s in steps if "id: executor" in s][0]
+        self.assertIn("python3 -m darkfactory.drive", executor)
+        self.assertNotIn("python3 -m darkfactory.orchestrate", self.text)
+        self.assertIn("--max-slices", executor)
+        # every stop condition has a documented exit code the step maps; only a refusal fails the job
+        for code in ("0)", "10)", "11)", "12)", "13)", "14)"):
+            self.assertIn(code, executor)
+
+    def test_the_successor_job_is_minimal_hosted_and_holds_the_only_actions_write(self):
+        successor = actions._job_block(self.text, "successor")
+        self.assertRegex(successor, r"(?m)^    permissions:\n      contents: read\n      actions: write(?=\n    \S)")
+        self.assertRegex(successor, r"(?m)^    runs-on: ubuntu-latest$")
+        self.assertRegex(successor, r"(?m)^    if: needs\.drive\.outputs\.dispatch == 'true'$")
+        self.assertEqual(re.findall(r"permission-([\w-]+): (\w+)", successor), [("actions", "write"), ("metadata", "read")])
+        self.assertNotIn("CODEX_API_KEY", successor)
+        self.assertNotRegex(successor, r"(?m)^    concurrency:")
+        self.assertIn("python3 -m darkfactory.drive dispatch", successor)
+        self.assertIn("github.workflow_ref", successor)
+        self.assertEqual(len(re.findall(r"(?m)^\s+actions: write$", self.text)), 1)
+        self.assertEqual(len(re.findall(r"(?m)^\s+permission-actions: write$", self.text)), 1)
+
+    def test_the_drive_inputs_and_outputs(self):
+        for name in ("time-budget-minutes", "failure-budget", "generation", "max-generation"):
+            self.assertRegex(self.text, rf"(?m)^      {name}:$")
+        self.assertRegex(self.text, r"(?ms)^      max-slices:\n.*?default: 0$")
+        self.assertRegex(self.text, r"(?ms)^      generation:\n.*?type: string\n        default: \"1\"$")
+        drive = actions._job_block(self.text, "drive")
+        for name in ("stop", "dispatch", "next-generation"):
+            self.assertIn(f"{name}: ${{{{ steps.executor.outputs.{name} }}}}", drive)
+        self.assertIn("DF_PAUSED_VAR: ${{ vars.DARK_FACTORY_PAUSED }}", drive)
+        self.assertEqual(sorted(set(re.findall(r"\bvars\.([A-Za-z0-9_]+)", self.text))), ["DARK_FACTORY_PAUSED", "DARK_FACTORY_RUNNER_LABELS"])
+
+    def test_the_caller_declares_what_a_successor_is_dispatched_with(self):
+        self.assertRegex(self.caller, r"(?m)^      generation:\n        description: .*\n        type: string\n        default: \"1\"$")
+        self.assertIn("generation: ${{ github.event_name == 'workflow_dispatch' && inputs.generation || '1' }}", self.caller)
+        self.assertRegex(self.caller, r"(?m)^      max-slices: 0$")
+        self.assertEqual(check_caller(self.caller), [])
+
+    def test_the_checker_catches_a_widened_or_missing_successor(self):
+        self.assertTrue(any("successor" in v for v in check_workflow(self.text.replace("  successor:", "  later:", 1))))
+        widened = self.text.replace("      contents: read\n      actions: write\n    env:", "      contents: read\n      actions: write\n      issues: write\n    env:", 1)
+        self.assertNotEqual(widened, self.text)
+        self.assertTrue(any("exactly" in v for v in check_workflow(widened)))
+        self.assertTrue(any("dispatch" in v for v in check_workflow(self.text.replace("needs.drive.outputs.dispatch == 'true'", "always()", 1))))
+        self.assertTrue(any("actions: write" in v for v in check_workflow(self.text.replace(
+            "      issues: write\n    concurrency:", "      issues: write\n      actions: write\n    concurrency:", 1))))
+        self.assertTrue(any("CODEX_API_KEY" in v for v in check_workflow(self.text.replace(
+            "    steps:\n      - name: Check out DarkFactory\n        uses: actions/checkout@v7.0.1\n        with:\n          repository: ${{ inputs.darkfactory-repository }}\n          ref: ${{ inputs.darkfactory-ref }}\n          path: .darkfactory\n          persist-credentials: false\n\n      - name: Set up Python\n        uses: actions/setup-python@v7.1.0\n        with:\n          python-version: \"3.12\"\n\n      - name: Mint a token that can only dispatch",
+            "    steps:\n      - run: echo ${{ secrets.CODEX_API_KEY }}\n      - name: Check out DarkFactory\n        uses: actions/checkout@v7.0.1\n        with:\n          repository: ${{ inputs.darkfactory-repository }}\n          ref: ${{ inputs.darkfactory-ref }}\n          path: .darkfactory\n          persist-credentials: false\n\n      - name: Set up Python\n        uses: actions/setup-python@v7.1.0\n        with:\n          python-version: \"3.12\"\n\n      - name: Mint a token that can only dispatch", 1))))
+        self.assertTrue(any("actions: write" in v for v in check_caller(self.caller.replace("  actions: write\n", "", 1))))
+        self.assertTrue(any("generation" in v for v in check_caller(self.caller.replace("      generation:\n", "      gen:\n", 1))))
 
 
 class QualificationWorkflowTests(unittest.TestCase):

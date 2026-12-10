@@ -6,6 +6,9 @@
 # The `choose-runner` job (DarkFactory#14) runs on a GitHub-hosted runner and decides where `drive` runs: an online
 # self-hosted runner with the preferred labels when there is one, ubuntu-latest otherwise, or whatever runner-mode forces.
 # The logic lives in darkfactory/actions.py (unit-tested), not in this file.
+# DarkFactory#15: `drive` runs darkfactory.drive, which keeps working the board until it is complete, waiting on the
+# maintainer, paused, out of failure budget or out of time, and then says so in a status comment and in its outputs. The
+# `successor` job dispatches the next run of the caller workflow only when the drive said to (docs/actions.md#keeping-the-board-moving).
 name: Dark Factory drive board
 
 on:
@@ -48,11 +51,27 @@ on:
         type: number
         default: 1
       max-slices:
-        description: Most passes per run (orchestrate --max-slices). One keeps a run short; the next event or poll continues.
+        description: Most passes per run. 0 (the default) works the board until a stop condition (docs/orchestrate.md); a positive number caps the passes and the run then dispatches a successor if dispatchable work is left.
         type: number
-        default: 1
+        default: 0
+      time-budget-minutes:
+        description: Stop starting issues after this many minutes, finish the issue in flight and end with `time-budget`. 0 (the default) means 320 (5 h 20 min), kept 5 minutes inside timeout-minutes.
+        type: number
+        default: 0
+      failure-budget:
+        description: Failed issues in one run before it stops with `failure-budget`. 0 turns the budget off.
+        type: number
+        default: 3
+      generation:
+        description: Position of this run in a chain of self-dispatched runs. 1 for a run no successor started. The factory sets it on a successor.
+        type: string
+        default: "1"
+      max-generation:
+        description: A run of this generation or a later one dispatches no successor.
+        type: number
+        default: 20
       tracking-issue:
-        description: Optional issue number in the calling repository that receives the Blocked comment when a tool or secret is missing.
+        description: Optional issue number in the calling repository. It receives the Blocked comment when a tool or secret is missing and the board status comment when a run ends, and the label factory-paused on it pauses the board.
         type: string
         default: ""
       darkfactory-repository:
@@ -155,6 +174,11 @@ jobs:
     concurrency:
       group: dark-factory-board-${{ inputs.board-owner }}-${{ inputs.board }}
       cancel-in-progress: false
+    outputs:
+      # Written by the drive in the executor step; empty when that step did not run (a blocked preflight).
+      stop: ${{ steps.executor.outputs.stop }}
+      dispatch: ${{ steps.executor.outputs.dispatch }}
+      next-generation: ${{ steps.executor.outputs.next-generation }}
     env:
       DF_BOARD: ${{ inputs.board }}
       DF_BOARD_OWNER: ${{ inputs.board-owner }}
@@ -167,6 +191,15 @@ jobs:
       DF_RUNNER_KIND: ${{ needs.choose-runner.outputs.kind }}
       DF_RUNNER_LABELS: ${{ needs.choose-runner.outputs.labels }}
       DF_RELAX_USERNS: ${{ inputs.relax-userns-restriction }}
+      # The drive (DarkFactory#15). None of these is a secret. DARK_FACTORY_PAUSED is read here as the value at the start of
+      # the job; the pause label on the tracking issue is read live before every start.
+      DF_RUN_ID: ${{ github.run_id }}
+      DF_GENERATION: ${{ inputs.generation }}
+      DF_MAX_GENERATION: ${{ inputs.max-generation }}
+      DF_FAILURE_BUDGET: ${{ inputs.failure-budget }}
+      DF_TIME_BUDGET_MINUTES: ${{ inputs.time-budget-minutes }}
+      DF_JOB_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+      DF_PAUSED_VAR: ${{ vars.DARK_FACTORY_PAUSED }}
     steps:
       - name: Check out DarkFactory
         uses: actions/checkout@v7.0.1
@@ -300,16 +333,24 @@ jobs:
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           # The key is handed to the Codex login and to nothing else: the orchestrator withholds it from every subagent.
           printenv CODEX_API_KEY | codex login --with-api-key
-          args=("$DF_BOARD" --owner "$DF_BOARD_OWNER" --routing "$DF_ROUTING_PATH" --max-parallel "$DF_MAX_ISSUES" --max-slices "$DF_MAX_SLICES" --log-dir "$RUNNER_TEMP/darkfactory-logs")
+          args=("$DF_BOARD" --owner "$DF_BOARD_OWNER" --routing "$DF_ROUTING_PATH" --max-parallel "$DF_MAX_ISSUES" --log-dir "$RUNNER_TEMP/darkfactory-logs")
+          if [ "${DF_MAX_SLICES:-0}" -gt 0 ]; then args+=(--max-slices "$DF_MAX_SLICES"); fi
           if [ -n "$DF_PLAN_PATH" ]; then args+=(--plan "$DF_PLAN_PATH"); fi
           if [ "$DF_DRY_RUN" = "true" ]; then args+=(--dry-run); fi
           # The sandbox mode is the explicit one the routing policy names (-s read-only or workspace-write).
+          # darkfactory.drive is the orchestrator plus the stop conditions, the pause switch and the status comment. Its exit
+          # code is the stop condition (docs/orchestrate.md): 0 complete, 10 waiting, 11 paused, 12 failure-budget,
+          # 13 time-budget, 14 no-ready, 2 refused. None of them but 2 fails the job.
           rc=0
-          python3 -m darkfactory.orchestrate "${args[@]}" || rc=$?
+          python3 -m darkfactory.drive "${args[@]}" || rc=$?
           case "$rc" in
-            0) echo "orchestrator finished" ;;
-            1) echo "::warning title=Dark Factory::something needs the maintainer (a Blocked, failed or held issue); see the log" ;;
-            *) echo "::error title=Dark Factory::the orchestrator exited $rc (2 means it refused to start)"; exit "$rc" ;;
+            0) echo "::notice title=Dark Factory::the board is complete" ;;
+            10) echo "::notice title=Dark Factory::only issues that wait on the maintainer are left; see the board status" ;;
+            11) echo "::notice title=Dark Factory::the board is paused; the issue in flight finished" ;;
+            12) echo "::warning title=Dark Factory::the failure budget is used up; see the board status" ;;
+            13) echo "::notice title=Dark Factory::the time budget is used up; a successor run follows when there is work left" ;;
+            14) echo "::notice title=Dark Factory::nothing is dispatchable; see the board status" ;;
+            *) echo "::error title=Dark Factory::the drive exited $rc (2 means it refused to start)"; exit "$rc" ;;
           esac
 
       - name: Remove stored logins
@@ -317,3 +358,56 @@ jobs:
         run: |
           codex logout || true
           gh auth logout --hostname github.com || true
+
+  successor:
+    # DarkFactory#15. Dispatches the next run of the CALLING workflow when the drive says to (time budget used up, or
+    # dispatchable work left, and this run finished something and is not paused; never after complete, waiting, paused or
+    # failure-budget; never past max-generation). It holds only actions: write, on a GitHub-hosted runner, and never sees the
+    # Codex key. The token is a separate App installation token that can only dispatch workflows, falling back to the job's
+    # own token when the App was not granted that permission. It is not in the board's concurrency group: it starts when
+    # `drive` has already released it.
+    needs: drive
+    if: needs.drive.outputs.dispatch == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    env:
+      DF_HAS_APP: ${{ secrets.DARK_FACTORY_APP_ID != '' && secrets.DARK_FACTORY_APP_PRIVATE_KEY != '' }}
+    steps:
+      - name: Check out DarkFactory
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ inputs.darkfactory-repository }}
+          ref: ${{ inputs.darkfactory-ref }}
+          path: .darkfactory
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Mint a token that can only dispatch workflows
+        id: dispatcher
+        if: env.DF_HAS_APP == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3.4.0
+        with:
+          app-id: ${{ secrets.DARK_FACTORY_APP_ID }}
+          private-key: ${{ secrets.DARK_FACTORY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-actions: write
+          permission-metadata: read
+
+      - name: Dispatch the successor run
+        working-directory: .darkfactory
+        env:
+          GH_TOKEN: ${{ steps.dispatcher.outputs.token || github.token }}
+          DF_WORKFLOW_REF: ${{ github.workflow_ref }}
+          DF_REPOSITORY: ${{ github.repository }}
+          DF_NEXT_GENERATION: ${{ needs.drive.outputs.next-generation }}
+          DF_RUNNER_MODE: ${{ inputs.runner-mode }}
+        run: python3 -m darkfactory.drive dispatch

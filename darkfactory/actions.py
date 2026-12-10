@@ -40,7 +40,7 @@ TOOLS_PRE = ("git", "gh", "node", "npm")
 TOOLS_AFTER_INSTALL = ("codex", "bwrap")
 MIN_PYTHON = (3, 11)
 # Repository variables the workflow may read (a variable is not a secret, but the set is still closed).
-ALLOWED_VARS = ("DARK_FACTORY_RUNNER_LABELS",)
+ALLOWED_VARS = ("DARK_FACTORY_RUNNER_LABELS", "DARK_FACTORY_PAUSED")
 EXECUTOR_SECRET = "CODEX_API_KEY"
 MARKER = "dark-factory:actions-blocked"
 # Strings that must never appear in a workflow file: the bypass flags of executor.BYPASS_ARGS plus the other spellings.
@@ -346,6 +346,35 @@ def _runner_violations(text: str) -> list[str]:
     return bad
 
 
+def _successor_violations(text: str) -> list[str]:
+    """The self re-dispatch of DarkFactory#15: a separate, minimal job, started only on the drive's say-so."""
+    bad: list[str] = []
+    successor = _job_block(text, "successor")
+    drive = _job_block(text, "drive")
+    if not successor:
+        return ["has no `successor` job"]
+    if not re.search(r"^    needs:\s*drive\s*$", successor, re.M):
+        bad.append("the `successor` job does not need `drive`")
+    if not re.search(r"^    if:\s*needs\.drive\.outputs\.dispatch == 'true'\s*$", successor, re.M):
+        bad.append("the `successor` job must run only when `needs.drive.outputs.dispatch == 'true'`")
+    if not re.search(r"^    permissions:\n      contents: read\n      actions: write(?=\n    \S)", successor, re.M):
+        bad.append("the `successor` job must hold exactly `contents: read` and `actions: write`")
+    if not re.search(r"^    runs-on:\s*ubuntu-latest\s*$", successor, re.M):
+        bad.append("the `successor` job must run on a GitHub-hosted runner")
+    if re.search(r"^    concurrency:", successor, re.M):
+        bad.append("the `successor` job must not set a concurrency group (the board's group belongs to `drive`)")
+    if EXECUTOR_SECRET in successor:
+        bad.append(f"the `successor` job must not see {EXECUTOR_SECRET}")
+    writes = re.findall(r"permission-([\w-]+):\s*write", successor)
+    if writes != ["actions"]:
+        bad.append(f"the `successor` token may ask for `actions: write` only, not {writes}")
+    if re.search(r"actions:\s*write|permission-actions", drive):
+        bad.append("the `drive` job, which runs the executor, must not hold `actions: write`")
+    if "darkfactory.drive dispatch" not in successor:
+        bad.append("the `successor` job does not run `python3 -m darkfactory.drive dispatch`")
+    return bad
+
+
 def check_workflow(text: str) -> list[str]:
     """Violations of the reusable workflow's invariants (empty list: none). Text checks only, no YAML parser needed."""
     bad = _common(text)
@@ -361,6 +390,7 @@ def check_workflow(text: str) -> list[str]:
     if re.search(r"^\s*cancel-in-progress:\s*(?!false\b)\S", text, re.M):
         bad.append("concurrency cancels runs in progress")
     bad += _runner_violations(text)
+    bad += _successor_violations(text)
     head, steps = _steps(text)
     if not steps:
         bad.append("has no steps")
@@ -397,6 +427,11 @@ def check_caller(text: str) -> list[str]:
     if re.search(r"^\s*concurrency:", text, re.M):
         bad.append("sets its own `concurrency:` (the reusable workflow owns the one group per board; a second group of the "
                    "same name deadlocks)")
+    if not re.search(r"^permissions:\n  contents: read\n  issues: write\n  actions: write\s*$", text, re.M):
+        bad.append("must declare exactly `contents: read`, `issues: write` and `actions: write` (the last is for the successor dispatch)")
+    for name in ("generation", "runner-mode", "dry-run"):
+        if not re.search(rf"^      {name}:\s*$", text.split("jobs:", 1)[0], re.M):
+            bad.append(f"the workflow_dispatch trigger must declare the input `{name}`, which a successor run is dispatched with")
     return bad
 
 

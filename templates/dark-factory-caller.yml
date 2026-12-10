@@ -19,11 +19,18 @@ on:
         type: choice
         options: [auto, self-hosted, hosted]
         default: auto
+      generation:
+        description: "Position in a chain of self-dispatched runs. The factory sets it on a successor run; leave it at 1 for a manual run."
+        type: string
+        default: "1"
 
 # Least privilege for the calling workflow. The reusable workflow asks the GitHub App for its own token.
+# actions: write is held only by the reusable workflow's `successor` job, which dispatches the next run of this workflow
+# (docs/actions.md#keeping-the-board-moving); the `drive` job that runs the Codex executor does not get it.
 permissions:
   contents: read
   issues: write
+  actions: write
 
 jobs:
   drive:
@@ -46,8 +53,12 @@ jobs:
       runner-labels: '[]'
       # assume-online: true   # use runner-labels when the runner list cannot be read, instead of falling back to hosted
       max-issues: 1
-      max-slices: 1
-      # tracking-issue: "1"   # an issue number here receives the Blocked comment when a secret or tool is missing
+      # 0: work the board until it is complete, waiting on the maintainer, paused or out of budget (docs/orchestrate.md).
+      max-slices: 0
+      # Position in a chain of self-dispatched runs (a successor sets it through the dispatch input above).
+      generation: ${{ github.event_name == 'workflow_dispatch' && inputs.generation || '1' }}
+      # time-budget-minutes: 0   # 0: 320 minutes, kept 5 inside timeout-minutes. failure-budget: 3. max-generation: 20.
+      # tracking-issue: "1"   # an issue number here receives the board status and Blocked comments; the label factory-paused on it pauses the board
     secrets:
       DARK_FACTORY_APP_ID: ${{ secrets.DARK_FACTORY_APP_ID }}
       DARK_FACTORY_APP_PRIVATE_KEY: ${{ secrets.DARK_FACTORY_APP_PRIVATE_KEY }}
