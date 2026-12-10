@@ -38,6 +38,9 @@ APP_SECRETS = {"DARK_FACTORY_APP_ID": "DF_HAS_APP_ID", "DARK_FACTORY_APP_PRIVATE
 ALLOWED_SECRETS = ("DARK_FACTORY_APP_ID", "DARK_FACTORY_APP_PRIVATE_KEY", "CODEX_API_KEY", "GITHUB_TOKEN")
 TOOLS_PRE = ("git", "gh", "node", "npm")
 TOOLS_AFTER_INSTALL = ("codex", "bwrap")
+MIN_PYTHON = (3, 11)
+# Repository variables the workflow may read (a variable is not a secret, but the set is still closed).
+ALLOWED_VARS = ("DARK_FACTORY_RUNNER_LABELS",)
 EXECUTOR_SECRET = "CODEX_API_KEY"
 MARKER = "dark-factory:actions-blocked"
 # Strings that must never appear in a workflow file: the bypass flags of executor.BYPASS_ARGS plus the other spellings.
@@ -66,12 +69,25 @@ def _truthy(value: str | None) -> bool:
     return (value or "").strip().lower() == "true"
 
 
+def _sudo_noninteractive() -> bool:
+    try:
+        return subprocess.run(["sudo", "-n", "true"], capture_output=True, stdin=subprocess.DEVNULL, timeout=15).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def preflight(env: Mapping[str, str], which: Callable[[str], str | None] = shutil.which, stage: str = "pre",
-              exists: Callable[[str], bool] = os.path.exists) -> list[Problem]:
+              exists: Callable[[str], bool] = os.path.exists, python_version: tuple[int, int] | None = None,
+              sudo_works: Callable[[], bool] | None = None) -> list[Problem]:
     """The problems of one stage, in a stable order; an empty list means the stage may continue.
 
     ``pre`` (before the App token is minted): inputs, the two App secrets as ``DF_HAS_APP_ID``/``DF_HAS_APP_KEY`` flags
-    that say ``true`` when the secret is set, and the tools every hosted runner has (git, gh, node, npm).
+    that say ``true`` when the secret is set, and the toolchain a runner needs before anything is installed: git, gh,
+    node, npm, Python 3.11 or later (``python_version``, default: this interpreter) and, only when the job will use it,
+    sudo: it is needed when ``bwrap`` is not installed yet (the install step runs ``sudo apt-get``) or when
+    ``DF_RELAX_USERNS`` is ``true`` (the sysctl step). ``sudo_works`` (default: not asked) says whether ``sudo -n true``
+    succeeds, so a sudo that wants a password is named too. Every missing tool is named, so a self-hosted runner that
+    lacks one is reported before any issue starts.
     ``tools`` (after the Codex CLI and bubblewrap are installed): codex and bwrap on PATH, and the routing policy and plan
     files named by ``DF_ROUTING_PATH`` and ``DF_PLAN_PATH`` (the plan is optional).
     ``executor`` (inside the one step that holds the key): ``CODEX_API_KEY`` is set and not blank. Only whether it is
@@ -91,6 +107,17 @@ def preflight(env: Mapping[str, str], which: Callable[[str], str | None] = shuti
         for tool in TOOLS_PRE:
             if not which(tool):
                 problems.append(Problem("tool", tool, "not found on PATH"))
+        version = python_version if python_version is not None else tuple(sys.version_info[:2])
+        if tuple(version) < MIN_PYTHON:
+            problems.append(Problem("tool", "python", f"Python {version[0]}.{version[1]} is too old; the factory needs "
+                                                       f"{MIN_PYTHON[0]}.{MIN_PYTHON[1]} or later"))
+        needs_sudo = not which("bwrap") or _truthy(env.get("DF_RELAX_USERNS"))
+        if needs_sudo:
+            why = "to install bubblewrap" if not which("bwrap") else "to relax the user namespace restriction"
+            if not which("sudo"):
+                problems.append(Problem("tool", "sudo", f"not found on PATH, and the job needs it {why}"))
+            elif sudo_works is not None and not sudo_works():
+                problems.append(Problem("tool", "sudo", f"needs a password (`sudo -n true` failed), and the job needs it {why}"))
     elif stage == "tools":
         for tool in TOOLS_AFTER_INSTALL:
             if not which(tool):
@@ -233,15 +260,31 @@ def selftest_problem(result: SelfTest) -> Problem:
 
 # -- workflow invariants -------------------------------------------------------------------------------------------------
 
-def _steps(text: str) -> tuple[str, list[str]]:
-    """(the text before ``steps:``, one text block per step) for a workflow with a single ``steps:`` list."""
+def _job_span(text: str, job: str) -> tuple[int, int]:
+    """(first line, line after the last) of one job (``  job:`` up to the next job); (0, 0) when there is no such job."""
     lines = text.splitlines()
     try:
-        start = next(i for i, l in enumerate(lines) if re.match(r"^\s{4}steps:\s*$", l))
+        start = next(i for i, l in enumerate(lines) if re.match(rf"^  {re.escape(job)}:\s*$", l))
+    except StopIteration:
+        return 0, 0
+    return start, next((i for i in range(start + 1, len(lines)) if re.match(r"^  [\w-]+:\s*$", lines[i])), len(lines))
+
+
+def _job_block(text: str, job: str) -> str:
+    start, end = _job_span(text, job)
+    return "\n".join(text.splitlines()[start:end])
+
+
+def _steps(text: str, job: str = "drive") -> tuple[str, list[str]]:
+    """(the text before the ``steps:`` of ``job``, one text block per step of that job)."""
+    lines = text.splitlines()
+    first, end = _job_span(text, job)
+    try:
+        start = next(i for i in range(first, end) if re.match(r"^\s{4}steps:\s*$", lines[i]))
     except StopIteration:
         return text, []
     head, blocks, current = "\n".join(lines[:start]), [], []
-    for l in lines[start + 1:]:
+    for l in lines[start + 1:end]:
         if re.match(r"^\s{6}-\s", l):
             if current:
                 blocks.append("\n".join(current))
@@ -265,10 +308,38 @@ def _common(text: str) -> list[str]:
     for name in sorted(set(re.findall(r"secrets\.([A-Za-z0-9_]+)", text))):
         if name not in ALLOWED_SECRETS:
             bad.append(f"references secret {name}, which is not one of {', '.join(ALLOWED_SECRETS)}")
+    for name in sorted(set(re.findall(r"\bvars\.([A-Za-z0-9_]+)", text))):
+        if name not in ALLOWED_VARS:
+            bad.append(f"references variable {name}, which is not one of {', '.join(ALLOWED_VARS)}")
     if not re.search(r"^permissions:\s*$", text, re.M) and not re.search(r"^\s+permissions:\s*$", text, re.M):
         bad.append("declares no `permissions:`")
     if re.search(r"^\s+permissions:\s*write-all", text, re.M):
         bad.append("grants write-all permissions")
+    return bad
+
+
+def _runner_violations(text: str) -> list[str]:
+    """The runner selection of DarkFactory#14: a hosted ``choose-runner`` job decides, ``drive`` follows it."""
+    bad: list[str] = []
+    choose = _job_block(text, "choose-runner")
+    drive = _job_block(text, "drive")
+    if not choose:
+        return ["has no `choose-runner` job"]
+    if not re.search(r"^    runs-on:\s*ubuntu-latest\s*$", choose, re.M):
+        bad.append("the `choose-runner` job must run on a GitHub-hosted runner (`runs-on: ubuntu-latest`)")
+    if not re.search(r"^    outputs:\s*$", choose, re.M) or "runs-on:" not in choose.split("outputs:", 1)[-1].split("steps:", 1)[0]:
+        bad.append("the `choose-runner` job does not output `runs-on`")
+    if not re.search(r"^    needs:\s*(choose-runner|\[\s*choose-runner\s*\])\s*$", drive, re.M):
+        bad.append("the `drive` job does not need `choose-runner`")
+    if not re.search(r"^    runs-on:\s*\$\{\{\s*fromJSON\(needs\.choose-runner\.outputs\.runs-on\)\s*\}\}\s*$", drive, re.M):
+        bad.append("the `drive` job's `runs-on` must be `fromJSON(needs.choose-runner.outputs.runs-on)`")
+    if "inputs.runner-labels" in drive:
+        bad.append("the `drive` job reads `inputs.runner-labels` itself instead of the choice of `choose-runner`")
+    # The token that lists runners is read-only: no write permission may be requested in that job.
+    if re.search(r"permission-[\w-]+:\s*write", choose):
+        bad.append("the `choose-runner` job asks for a write permission; listing runners needs read only")
+    if re.search(r"^    concurrency:", choose, re.M):
+        bad.append("the `choose-runner` job must not set a concurrency group (the board's group belongs to `drive`)")
     return bad
 
 
@@ -286,6 +357,7 @@ def check_workflow(text: str) -> list[str]:
         bad.append("concurrency must set `cancel-in-progress: false`")
     if re.search(r"^\s*cancel-in-progress:\s*(?!false\b)\S", text, re.M):
         bad.append("concurrency cancels runs in progress")
+    bad += _runner_violations(text)
     head, steps = _steps(text)
     if not steps:
         bad.append("has no steps")
@@ -341,7 +413,7 @@ def main(argv: list[str] | None = None) -> int:
         except (AttributeError, ValueError):
             pass
     if args.cmd == "preflight":
-        return report(preflight(os.environ, stage=args.stage), os.environ, stage=args.stage)
+        return report(preflight(os.environ, stage=args.stage, sudo_works=_sudo_noninteractive), os.environ, stage=args.stage)
     if args.cmd == "sandbox-selftest":
         result = sandbox_selftest()
         print(result.render())

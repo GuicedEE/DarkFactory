@@ -3,6 +3,8 @@
 #
 # What it never does: open a pull request, use a personal token, or pass a sandbox or approval bypass flag. It pushes and
 # comments as the GitHub App whose installation token it mints; the Codex key reaches only the `executor` step.
+# The `choose-runner` job (DarkFactory#14) runs on a GitHub-hosted runner and decides where `drive` runs: an online
+# self-hosted runner with the preferred labels when there is one, ubuntu-latest otherwise, or whatever runner-mode forces.
 # The logic lives in darkfactory/actions.py (unit-tested), not in this file.
 name: Dark Factory drive board
 
@@ -29,10 +31,18 @@ on:
         description: Print the queue and the chosen provider and model and change nothing.
         type: boolean
         default: false
-      runner-labels:
-        description: JSON array of runner labels for runs-on.
+      runner-mode:
+        description: "auto: a self-hosted runner when one with runner-labels is online, else ubuntu-latest. self-hosted: always runner-labels, never falls back. hosted: always ubuntu-latest."
         type: string
-        default: '["ubuntu-latest"]'
+        default: auto
+      runner-labels:
+        description: JSON array of the preferred self-hosted runner labels, for example ["self-hosted","linux","x64"]. Empty (the default) falls back to the repository or organisation variable DARK_FACTORY_RUNNER_LABELS, and without that means GitHub-hosted only.
+        type: string
+        default: "[]"
+      assume-online:
+        description: When the runner list cannot be read (the App lacks the permission), use runner-labels anyway instead of falling back to ubuntu-latest.
+        type: boolean
+        default: false
       max-issues:
         description: Most issues worked at once (orchestrate --max-parallel).
         type: number
@@ -80,8 +90,64 @@ permissions:
   contents: read
 
 jobs:
+  choose-runner:
+    # Always GitHub-hosted: it must run whether or not a self-hosted runner is online. It writes nothing and holds no
+    # write permission; the token it may mint is read-only and is only used to list runners.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      runs-on: ${{ steps.choose.outputs.runs-on }}
+      kind: ${{ steps.choose.outputs.kind }}
+      labels: ${{ steps.choose.outputs.labels }}
+    env:
+      # Presence flag only: the secret values never reach a step as environment.
+      DF_HAS_APP: ${{ secrets.DARK_FACTORY_APP_ID != '' && secrets.DARK_FACTORY_APP_PRIVATE_KEY != '' }}
+    steps:
+      - name: Check out DarkFactory
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ inputs.darkfactory-repository }}
+          ref: ${{ inputs.darkfactory-ref }}
+          path: .darkfactory
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Mint a read-only token to list runners
+        id: lister
+        # Not needed to force hosted, and impossible without the App. If the App lacks the two read permissions below the
+        # token cannot be minted; the step is allowed to fail and the decision degrades (docs/actions.md).
+        if: inputs.runner-mode != 'hosted' && env.DF_HAS_APP == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3.4.0
+        with:
+          app-id: ${{ secrets.DARK_FACTORY_APP_ID }}
+          private-key: ${{ secrets.DARK_FACTORY_APP_PRIVATE_KEY }}
+          owner: ${{ inputs.board-owner }}
+          permission-administration: read
+          permission-organization-self-hosted-runners: read
+
+      - name: Choose the runner
+        id: choose
+        working-directory: .darkfactory
+        env:
+          # Empty when the step above was skipped or failed; the decision then uses assume-online or falls back to hosted.
+          GH_TOKEN: ${{ steps.lister.outputs.token }}
+          DF_RUNNER_MODE: ${{ inputs.runner-mode }}
+          DF_RUNNER_LABELS_INPUT: ${{ inputs.runner-labels }}
+          DF_RUNNER_LABELS_VAR: ${{ vars.DARK_FACTORY_RUNNER_LABELS }}
+          DF_ASSUME_ONLINE: ${{ inputs.assume-online }}
+          DF_REPOSITORY: ${{ github.repository }}
+        run: python3 -m darkfactory.runners choose
+
   drive:
-    runs-on: ${{ fromJSON(inputs.runner-labels) }}
+    needs: choose-runner
+    runs-on: ${{ fromJSON(needs.choose-runner.outputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
@@ -96,6 +162,11 @@ jobs:
       DF_TRACKING_ISSUE: ${{ inputs.tracking-issue }}
       DF_REPOSITORY: ${{ github.repository }}
       DF_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      # Where this job runs: the choice of choose-runner. The run marker and the ledger record it, together with the
+      # RUNNER_ENVIRONMENT, RUNNER_OS and RUNNER_ARCH that the runner itself sets (docs/ledger.md).
+      DF_RUNNER_KIND: ${{ needs.choose-runner.outputs.kind }}
+      DF_RUNNER_LABELS: ${{ needs.choose-runner.outputs.labels }}
+      DF_RELAX_USERNS: ${{ inputs.relax-userns-restriction }}
     steps:
       - name: Check out DarkFactory
         uses: actions/checkout@v7.0.1

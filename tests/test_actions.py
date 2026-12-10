@@ -15,6 +15,8 @@ CALLER = ROOT / "templates" / "dark-factory-caller.yml"
 
 GOOD_ENV = {"DF_BOARD": "13", "DF_BOARD_OWNER": "GuicedEE", "DF_HAS_APP_ID": "true", "DF_HAS_APP_KEY": "true"}
 ALL_TOOLS = {"git", "gh", "node", "npm", "codex", "bwrap"}
+# The whole toolchain a self-hosted runner needs; sudo only matters when bwrap has to be installed or the sysctl relaxed.
+TOOLCHAIN = {"git", "gh", "node", "npm", "codex", "bwrap", "sudo"}
 
 
 def which_of(*present):
@@ -36,9 +38,65 @@ class PreflightTests(unittest.TestCase):
         self.assertTrue(all(p.kind == "secret" for p in problems))
 
     def test_missing_tools_are_listed_by_name(self):
-        problems = preflight(GOOD_ENV, which_of("git", "node"), "pre")
+        problems = preflight(GOOD_ENV, which_of("git", "node", "bwrap"), "pre")
         self.assertEqual(names(problems), ["gh", "npm"])
         self.assertTrue(all(p.kind == "tool" for p in problems))
+        # with no bwrap the job must install it, which needs sudo, so that is named as well
+        self.assertEqual(names(preflight(GOOD_ENV, which_of("git", "node"), "pre")), ["gh", "npm", "sudo"])
+
+    def test_each_tool_of_the_runner_toolchain_is_reported_by_name_when_missing(self):
+        """One case per tool a self-hosted runner needs: it is named, nothing else is, and the stage says where it is checked."""
+        stage_of = {"git": "pre", "gh": "pre", "node": "pre", "npm": "pre", "codex": "tools", "bwrap": "tools"}
+        for tool, stage in stage_of.items():
+            with self.subTest(tool=tool):
+                present = TOOLCHAIN - {tool}
+                problems = preflight({**GOOD_ENV, "DF_ROUTING_PATH": "/r", "DF_PLAN_PATH": ""}, which_of(*present), stage,
+                                     exists=lambda p: True, python_version=(3, 12))
+                self.assertEqual(names(problems), [tool])
+                self.assertEqual({p.kind for p in problems}, {"tool"})
+
+    def test_python_older_than_3_11_is_reported_as_python(self):
+        self.assertEqual(preflight(GOOD_ENV, which_of(*ALL_TOOLS), "pre", python_version=(3, 11)), [])
+        self.assertEqual(preflight(GOOD_ENV, which_of(*ALL_TOOLS), "pre", python_version=(3, 14)), [])
+        for old in ((3, 10), (3, 9), (2, 7)):
+            problems = preflight(GOOD_ENV, which_of(*ALL_TOOLS), "pre", python_version=old)
+            self.assertEqual(names(problems), ["python"])
+            self.assertIn("3.11", problems[0].detail)
+            self.assertEqual(problems[0].kind, "tool")
+
+    def test_sudo_is_named_only_when_the_job_needs_it(self):
+        no_sudo = ALL_TOOLS            # bwrap present: nothing to install
+        self.assertEqual(preflight(GOOD_ENV, which_of(*no_sudo), "pre"), [])
+        # bwrap missing: the install step runs sudo apt-get
+        problems = preflight(GOOD_ENV, which_of(*(no_sudo - {"bwrap"})), "pre")
+        self.assertEqual(names(problems), ["sudo"])
+        self.assertIn("bubblewrap", problems[0].detail)
+        self.assertEqual(preflight(GOOD_ENV, which_of(*(no_sudo - {"bwrap"}), "sudo"), "pre"), [])
+        # relaxing the user namespace restriction runs sudo sysctl even when bwrap is there
+        relax = {**GOOD_ENV, "DF_RELAX_USERNS": "true"}
+        problems = preflight(relax, which_of(*no_sudo), "pre")
+        self.assertEqual(names(problems), ["sudo"])
+        self.assertIn("user namespace", problems[0].detail)
+        self.assertEqual(preflight(relax, which_of(*no_sudo, "sudo"), "pre"), [])
+        self.assertEqual(preflight({**GOOD_ENV, "DF_RELAX_USERNS": "false"}, which_of(*no_sudo), "pre"), [])
+
+    def test_sudo_that_needs_a_password_is_reported(self):
+        env = {**GOOD_ENV, "DF_RELAX_USERNS": "true"}
+        which = which_of(*ALL_TOOLS, "sudo")
+        self.assertEqual(preflight(env, which, "pre", sudo_works=lambda: True), [])
+        problems = preflight(env, which, "pre", sudo_works=lambda: False)
+        self.assertEqual(names(problems), ["sudo"])
+        self.assertIn("password", problems[0].detail)
+        # not asked when sudo is not needed
+        self.assertEqual(preflight(GOOD_ENV, which, "pre", sudo_works=lambda: self.fail("must not be asked")), [])
+
+    def test_every_missing_tool_is_reported_together_before_any_issue_starts(self):
+        problems = preflight(GOOD_ENV, which_of(), "pre", python_version=(3, 9))
+        self.assertEqual(names(problems), ["git", "gh", "node", "npm", "python", "sudo"])
+        lines = []
+        rc = report(problems, {}, stage="pre", gh=lambda a: self.fail("no gh call expected"), out=lines.append)
+        self.assertEqual(rc, actions.BLOCKED_EXIT)
+        self.assertEqual(len([l for l in lines if l.startswith("::error")]), 6)
 
     def test_bad_inputs_are_named(self):
         problems = preflight({**GOOD_ENV, "DF_BOARD": "thirteen", "DF_BOARD_OWNER": " "}, which_of(*ALL_TOOLS), "pre")
@@ -205,6 +263,51 @@ class WorkflowInvariantTests(unittest.TestCase):
             self.assertRegex(u, r"^[\w.-]+/[\w.-]+@v\d+\.\d+\.\d+$")
         self.assertIn("actions/create-github-app-token@v3.4.0", uses)
 
+    def test_runner_is_chosen_by_a_hosted_job_and_the_drive_job_follows_it(self):
+        choose = actions._job_block(self.text, "choose-runner")
+        drive = actions._job_block(self.text, "drive")
+        self.assertRegex(choose, r"(?m)^    runs-on: ubuntu-latest$")
+        self.assertRegex(drive, r"(?m)^    needs: choose-runner$")
+        self.assertRegex(drive, r"(?m)^    runs-on: \$\{\{ fromJSON\(needs\.choose-runner\.outputs\.runs-on\) \}\}$")
+        self.assertNotIn("inputs.runner-labels", drive)
+        self.assertIn("python3 -m darkfactory.runners choose", choose)
+
+    def test_runner_inputs_and_defaults(self):
+        self.assertRegex(self.text, r"(?ms)^      runner-mode:\n.*?default: auto$")
+        self.assertRegex(self.text, r"(?ms)^      runner-labels:\n.*?default: \"\[\]\"$")
+        self.assertRegex(self.text, r"(?ms)^      assume-online:\n.*?type: boolean\n        default: false$")
+        self.assertIn("vars.DARK_FACTORY_RUNNER_LABELS", self.text)
+        for mode in ("auto", "self-hosted", "hosted"):
+            self.assertIn(mode, actions._job_block(self.text, "choose-runner") + self.text)
+
+    def test_the_runner_listing_token_is_read_only_and_may_fail(self):
+        choose = actions._job_block(self.text, "choose-runner")
+        self.assertEqual(re.findall(r"permission-([\w-]+): (\w+)", choose),
+                         [("administration", "read"), ("organization-self-hosted-runners", "read")])
+        self.assertRegex(choose, r"(?ms)id: lister\n.*?continue-on-error: true")
+        self.assertIn("steps.lister.outputs.token", choose)
+        self.assertEqual(len(re.findall(r"steps\.lister\.outputs\.token", self.text)), 1)
+        self.assertNotIn("permission-contents", choose)
+        self.assertNotRegex(choose, r"(?m)^\s+concurrency:")
+        self.assertNotIn("CODEX_API_KEY", choose)
+        # the write token of the drive job is a different step, with the four permissions of #13 and no runner permission
+        drive = actions._job_block(self.text, "drive")
+        self.assertNotIn("self-hosted-runners", drive)
+        self.assertNotIn("administration", drive)
+
+    def test_drive_job_records_where_it_runs(self):
+        drive = actions._job_block(self.text, "drive")
+        self.assertIn("DF_RUNNER_KIND: ${{ needs.choose-runner.outputs.kind }}", drive)
+        self.assertIn("DF_RUNNER_LABELS: ${{ needs.choose-runner.outputs.labels }}", drive)
+        self.assertIn("DF_RELAX_USERNS: ${{ inputs.relax-userns-restriction }}", drive)
+
+    def test_caller_template_shows_the_runner_inputs(self):
+        self.assertRegex(self.caller, r"(?m)^      runner-mode: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.runner-mode \|\| 'auto' \}\}$")
+        self.assertRegex(self.caller, r"options: \[auto, self-hosted, hosted\]")
+        self.assertRegex(self.caller, r"(?m)^      runner-labels: '\[\]'$")
+        self.assertIn("assume-online", self.caller)
+        self.assertNotIn('["ubuntu-latest"]', self.caller)
+
     def test_trigger_events_and_poll_in_the_caller(self):
         self.assertRegex(self.caller, r"types: \[opened, edited, labeled, reopened, closed\]")
         self.assertRegex(self.caller, r"cron: \"\*/15 \* \* \* \*\"")
@@ -224,6 +327,16 @@ class WorkflowInvariantTests(unittest.TestCase):
         self.assertTrue(check_workflow(self.text.replace("on:\n  workflow_call:", "on:\n  pull_request:\n  workflow_call:", 1)))
         self.assertTrue(check_workflow(self.text + "\n      - run: codex exec --dangerously-bypass-approvals-and-sandbox\n"))
         self.assertTrue(check_workflow(self.text.replace("@v3.4.0", "@main")))
+        self.assertTrue(any("choose-runner" in v for v in check_workflow(self.text.replace("needs: choose-runner", "needs: []"))))
+        self.assertTrue(any("runs-on" in v for v in check_workflow(self.text.replace(
+            "fromJSON(needs.choose-runner.outputs.runs-on)", "fromJSON(inputs.runner-labels)"))))
+        self.assertTrue(any("write permission" in v for v in check_workflow(self.text.replace(
+            "permission-administration: read", "permission-administration: write"))))
+        self.assertTrue(any("GitHub-hosted" in v for v in check_workflow(self.text.replace(
+            "  choose-runner:\n    # Always GitHub-hosted: it must run whether or not a self-hosted runner is online. It writes nothing and holds no\n    # write permission; the token it may mint is read-only and is only used to list runners.\n    runs-on: ubuntu-latest",
+            "  choose-runner:\n    runs-on: self-hosted"))))
+        self.assertTrue(any("variable" in v for v in check_workflow(self.text + "\n# ${{ vars.SOMETHING_ELSE }}\n")))
+        self.assertTrue(check_workflow(self.text.replace("  choose-runner:", "  chooser:", 1)))
         self.assertTrue(check_caller(self.caller.replace("issues:\n    types", "pull_request:\n    types", 1)))
         self.assertTrue(check_caller(self.caller + "\nconcurrency:\n  group: x\n"))
 
@@ -239,6 +352,21 @@ class WorkflowInvariantTests(unittest.TestCase):
         self.assertEqual(wf["permissions"], {"contents": "read"})
         caller = yaml.safe_load(self.caller)
         self.assertEqual(sorted(caller.get("on", caller.get(True))), ["issues", "schedule", "workflow_dispatch"])
+        self.assertEqual(list(wf["jobs"]), ["choose-runner", "drive"])
+        choose = wf["jobs"]["choose-runner"]
+        self.assertEqual(choose["runs-on"], "ubuntu-latest")
+        self.assertEqual(wf["jobs"]["drive"]["needs"], "choose-runner")
+        self.assertEqual(wf["jobs"]["drive"]["runs-on"], "${{ fromJSON(needs.choose-runner.outputs.runs-on) }}")
+        self.assertEqual(sorted(choose["outputs"]), ["kind", "labels", "runs-on"])
+        lister = [s for s in choose["steps"] if s.get("id") == "lister"]
+        self.assertEqual(len(lister), 1)
+        self.assertTrue(lister[0]["continue-on-error"])
+        self.assertEqual({k: v for k, v in lister[0]["with"].items() if k.startswith("permission-")},
+                         {"permission-administration": "read", "permission-organization-self-hosted-runners": "read"})
+        inputs = wf.get("on", wf.get(True))["workflow_call"]["inputs"]
+        self.assertEqual((inputs["runner-mode"]["default"], inputs["runner-labels"]["default"], inputs["assume-online"]["default"]),
+                         ("auto", "[]", False))
+        self.assertNotIn("CODEX_API_KEY", str(choose))
         executor = [s for s in wf["jobs"]["drive"]["steps"] if s.get("id") == "executor"]
         self.assertEqual(len(executor), 1)
         self.assertIn("CODEX_API_KEY", executor[0]["env"])

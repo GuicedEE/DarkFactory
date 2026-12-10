@@ -14,6 +14,11 @@ on:
         description: Print the queue and the chosen provider and model; change nothing.
         type: boolean
         default: true
+      runner-mode:
+        description: "Where to run: auto (self-hosted when one is online), self-hosted (never falls back), hosted (ubuntu-latest)."
+        type: choice
+        options: [auto, self-hosted, hosted]
+        default: auto
 
 # Least privilege for the calling workflow. The reusable workflow asks the GitHub App for its own token.
 permissions:
@@ -34,7 +39,12 @@ jobs:
       plan: factory/plan.json
       # A scheduled run and an issue event are real runs; only a manual dispatch can be a dry run.
       dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
-      runner-labels: '["ubuntu-latest"]'
+      # Where it runs (docs/actions.md#choosing-the-runner). auto: an online self-hosted runner that carries runner-labels,
+      # else GitHub-hosted. self-hosted: always runner-labels, never falls back. hosted: always ubuntu-latest.
+      runner-mode: ${{ github.event_name == 'workflow_dispatch' && inputs.runner-mode || 'auto' }}
+      # Preferred self-hosted labels. Leave as [] to use the DARK_FACTORY_RUNNER_LABELS variable, or GitHub-hosted only.
+      runner-labels: '[]'
+      # assume-online: true   # use runner-labels when the runner list cannot be read, instead of falling back to hosted
       max-issues: 1
       max-slices: 1
       # tracking-issue: "1"   # an issue number here receives the Blocked comment when a secret or tool is missing
