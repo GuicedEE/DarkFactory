@@ -299,7 +299,18 @@ def _steps(text: str, job: str = "drive") -> tuple[str, list[str]]:
     return head, blocks
 
 
-def _common(text: str) -> list[str]:
+_MAPPING_LINE = re.compile(r"^\s+(" + "|".join(("DARK_FACTORY_APP_ID", "DARK_FACTORY_APP_PRIVATE_KEY", "CODEX_API_KEY"))
+                           + r"):\s*\$\{\{\s*(secrets|vars)\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}\s*$", re.M)
+
+
+def secret_mapping(text: str) -> dict[str, tuple[str, str]]:
+    """How a caller maps the three inputs of the reusable workflow to the names its repository really has (DarkFactory#16):
+    ``{"DARK_FACTORY_APP_ID": ("vars", "GUICED_AGENT_APP_ID"), ...}``. Only the three workflow names are read, and only
+    from lines of the form ``NAME: ${{ secrets.X }}`` or ``NAME: ${{ vars.X }}``. Names only: no value is involved."""
+    return {m.group(1): (m.group(2), m.group(3)) for m in _MAPPING_LINE.finditer(text)}
+
+
+def _common(text: str, extra_secrets: tuple[str, ...] = (), extra_vars: tuple[str, ...] = ()) -> list[str]:
     bad: list[str] = []
     for forbidden in FORBIDDEN_STRINGS:
         if forbidden in text:
@@ -309,10 +320,10 @@ def _common(text: str) -> list[str]:
     if re.search(r"^\s*secrets:\s*inherit\s*$", text, re.M):
         bad.append("uses `secrets: inherit`; name each secret")
     for name in sorted(set(re.findall(r"secrets\.([A-Za-z0-9_]+)", text))):
-        if name not in ALLOWED_SECRETS:
+        if name not in ALLOWED_SECRETS and name not in extra_secrets:
             bad.append(f"references secret {name}, which is not one of {', '.join(ALLOWED_SECRETS)}")
     for name in sorted(set(re.findall(r"\bvars\.([A-Za-z0-9_]+)", text))):
-        if name not in ALLOWED_VARS:
+        if name not in ALLOWED_VARS and name not in extra_vars:
             bad.append(f"references variable {name}, which is not one of {', '.join(ALLOWED_VARS)}")
     if not re.search(r"^permissions:\s*$", text, re.M) and not re.search(r"^\s+permissions:\s*$", text, re.M):
         bad.append("declares no `permissions:`")
@@ -412,8 +423,10 @@ def check_workflow(text: str) -> list[str]:
 
 
 def check_caller(text: str) -> list[str]:
-    """Violations of the caller template's invariants."""
-    bad = _common(text)
+    """Violations of the caller template's invariants. A caller may map the three workflow inputs to differently named
+    repository secrets or variables (``secret_mapping``); exactly those mapped names are allowed, nothing else."""
+    mapped = secret_mapping(text)
+    bad = _common(text, tuple(n for k, n in mapped.values() if k == "secrets"), tuple(n for k, n in mapped.values() if k == "vars"))
     for needed in ("issues:", "schedule:", "workflow_dispatch:"):
         if not re.search(rf"^\s*{needed}", text, re.M):
             bad.append(f"has no `{needed}` trigger")

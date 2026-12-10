@@ -5,5 +5,8 @@ description = "Subagent delivery tooling for GuicedEE: queue resolver, board val
 requires-python = ">=3.11"
 dependencies = []
 
+[project.scripts]
+darkfactory = "darkfactory.__main__:main"
+
 [tool.setuptools]
 packages = ["darkfactory"]
