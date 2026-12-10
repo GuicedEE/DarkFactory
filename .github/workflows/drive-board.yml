@@ -54,6 +54,10 @@ on:
         description: Most passes per run. 0 (the default) works the board until a stop condition (docs/orchestrate.md); a positive number caps the passes and the run then dispatches a successor if dispatchable work is left.
         type: number
         default: 0
+      scenario-author-attempts:
+        description: Scenario-author runs allowed per issue before it is held for the maintainer (orchestrate --scenario-author-attempts). Raise it to allow a further attempt after a fix.
+        type: number
+        default: 2
       time-budget-minutes:
         description: Stop starting issues after this many minutes, finish the issue in flight and end with `time-budget`. 0 (the default) means 320 (5 h 20 min), kept 5 minutes inside timeout-minutes.
         type: number
@@ -326,6 +330,7 @@ jobs:
           DF_PLAN_PATH: ${{ inputs.plan != '' && format('{0}/target/{1}', github.workspace, inputs.plan) || '' }}
           DF_MAX_ISSUES: ${{ inputs.max-issues }}
           DF_MAX_SLICES: ${{ inputs.max-slices }}
+          DF_SCENARIO_AUTHOR_ATTEMPTS: ${{ inputs.scenario-author-attempts }}
         run: |
           set -uo pipefail
           rc=0
@@ -337,6 +342,7 @@ jobs:
           args=("$DF_BOARD" --owner "$DF_BOARD_OWNER" --routing "$DF_ROUTING_PATH" --max-parallel "$DF_MAX_ISSUES" --log-dir "$RUNNER_TEMP/darkfactory-logs")
           if [ "${DF_MAX_SLICES:-0}" -gt 0 ]; then args+=(--max-slices "$DF_MAX_SLICES"); fi
           if [ -n "$DF_PLAN_PATH" ]; then args+=(--plan "$DF_PLAN_PATH"); fi
+          if [ -n "${DF_SCENARIO_AUTHOR_ATTEMPTS:-}" ]; then args+=(--scenario-author-attempts "$DF_SCENARIO_AUTHOR_ATTEMPTS"); fi
           if [ "$DF_DRY_RUN" = "true" ]; then args+=(--dry-run); fi
           # The sandbox mode is the explicit one the routing policy names (-s read-only or workspace-write).
           # darkfactory.drive is the orchestrator plus the stop conditions, the pause switch and the status comment. Its exit

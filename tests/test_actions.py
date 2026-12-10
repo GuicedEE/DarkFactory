@@ -481,6 +481,17 @@ class DriveWorkflowTests(unittest.TestCase):
         self.assertIn("DF_PAUSED_VAR: ${{ vars.DARK_FACTORY_PAUSED }}", drive)
         self.assertEqual(sorted(set(re.findall(r"\bvars\.([A-Za-z0-9_]+)", self.text))), ["DARK_FACTORY_PAUSED", "DARK_FACTORY_RUNNER_LABELS"])
 
+    def test_scenario_author_attempts_is_an_input_passed_to_the_drive(self):
+        self.assertRegex(self.text, r"(?ms)^      scenario-author-attempts:\n.*?type: number\n        default: 2$")
+        _, steps = actions._steps(self.text)
+        executor = [s for s in steps if "id: executor" in s][0]
+        self.assertIn("DF_SCENARIO_AUTHOR_ATTEMPTS: ${{ inputs.scenario-author-attempts }}", executor)
+        self.assertIn('--scenario-author-attempts "$DF_SCENARIO_AUTHOR_ATTEMPTS"', executor)
+        self.assertIn("scenario-author-attempts", self.caller)       # documented in the caller template, not an active input
+        self.assertNotRegex(self.caller, r"(?m)^      scenario-author-attempts:")
+        self.assertEqual(check_caller(self.caller), [])
+        self.assertEqual(check_workflow(self.text), [])
+
     def test_the_caller_declares_what_a_successor_is_dispatched_with(self):
         self.assertRegex(self.caller, r"(?m)^      generation:\n        description: .*\n        type: string\n        default: \"1\"$")
         self.assertIn("generation: ${{ github.event_name == 'workflow_dispatch' && inputs.generation || '1' }}", self.caller)

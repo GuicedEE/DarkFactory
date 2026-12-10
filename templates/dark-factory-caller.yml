@@ -60,6 +60,7 @@ jobs:
       max-slices: 0
       # Position in a chain of self-dispatched runs (a successor sets it through the dispatch input above).
       generation: ${{ github.event_name == 'workflow_dispatch' && inputs.generation || '1' }}
+      # scenario-author-attempts: 2   # scenario-author runs allowed per issue before it is held; raise it to allow a further attempt after a fix
       # time-budget-minutes: 0   # 0: 320 minutes, kept 5 inside timeout-minutes. failure-budget: 3. max-generation: 20.
       # tracking-issue: "1"   # an issue number here receives the board status and Blocked comments; the label factory-paused on it pauses the board
     secrets:

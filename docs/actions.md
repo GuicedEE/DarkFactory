@@ -28,6 +28,7 @@ Each run prints the queue (`python -m darkfactory.queue`, read-only) and then **
 | `assume-online` | `false` | When the runner list cannot be read, use `runner-labels` anyway instead of falling back to hosted. |
 | `max-issues` | `1` | `--max-parallel`. |
 | `max-slices` | `0` | `0`: work the board until a stop condition. A positive number caps the passes (`--max-slices`); a run that stops there with dispatchable work left dispatches a successor. (Before DarkFactory#15 the default was `1`; a caller that still says `max-slices: 1` keeps one pass per run and now chains successors.) |
+| `scenario-author-attempts` | `2` | `--scenario-author-attempts`. Scenario-author runs allowed per issue before it is held for the maintainer (docs/orchestrate.md). Raise it in the caller to allow a further attempt after a fix. |
 | `time-budget-minutes` | `0` | Stop starting issues after this long, finish the one in flight and end with `time-budget`. `0`: 320 minutes (5 h 20 min), but never more than `timeout-minutes` minus 5, so with the default timeout the budget is 50 minutes. |
 | `failure-budget` | `3` | Failed issues in one run before it ends with `failure-budget`. `0` turns the budget off. |
 | `generation` | `1` | Position of the run in a chain of self-dispatched runs. A successor is dispatched with the previous value plus one. |
