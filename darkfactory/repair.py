@@ -16,9 +16,8 @@ After a rejected attempt or after the last allowed attempt fails, the issue is s
 decision-required comment.
 
 A repair may not delete or skip tests, weaken assertions or edit the acceptance scenarios. :func:`check_diff`
-inspects the diff between the commit the default branch was at before the attempt and the commit it is at after,
-and any violation is a ``rejected`` attempt that escalates at once. The heuristics, and what they cannot see, are in
-docs/repair.md.
+inspects the diff from the start of the attempt through the verified executor commit or the branch tip after a
+self-delivered repair. A violation is a ``rejected`` attempt that escalates at once. See docs/repair.md for the heuristics.
 
 Nothing here pushes, reverts or force-pushes. The only git commands run are reads (``ls-remote``, a throw-away
 ``clone --no-checkout`` for the diff, ``diff``, ``log``, ``merge-base``). Python 3.11+, standard library only.
@@ -33,11 +32,12 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from fnmatch import fnmatchcase
 from typing import Callable
 
+from darkfactory.delivery import FAILED, PUSHED, REFUSED
 from darkfactory.executor import Executor, RunRequest, RunResult
 
 IN_PROGRESS, IN_REVIEW, BLOCKED = "In Progress", "In Review", "Blocked"
@@ -544,6 +544,8 @@ class Target:
     workdir: str                                    # the original run's clone path; repairs append -r<k>
     allowed_paths: list[str] = field(default_factory=list)
     read_only_paths: list[str] = field(default_factory=list)
+    commit_message: str = ""
+    co_author: str = ""
 
 
 @dataclass
@@ -555,6 +557,7 @@ class BriefInfo:
     previous: list[AttemptRecord]
     pre_sha: str
     workdir: str
+    executor_delivery: bool = False
 
 
 @dataclass
@@ -588,6 +591,7 @@ def diagnosis_section(info: BriefInfo, log_chars: int = 6000) -> str:
             for i, a in enumerate(info.previous[-6:], 1))
     else:
         prev = "none; this is the first repair attempt."
+    no_delivery = "leave the clone unchanged" if info.executor_delivery else "push nothing"
     return (f"DIAGNOSIS TASK (repair attempt {info.ordinal} of {info.limit}; at most {info.limit} are allowed, then the issue "
             f"is escalated to the maintainer)\n"
             f"The work for this issue was delivered to the default branch (now at {info.pre_sha}) and then failed an independent "
@@ -595,10 +599,10 @@ def diagnosis_section(info: BriefInfo, log_chars: int = 6000) -> str:
             f"FAILING LOG\n~~~~\n{neutralise(log)}\n~~~~\n"
             f"PREVIOUS REPAIR ATTEMPTS ON THIS ISSUE\n{prev}\n"
             "Do not repeat an approach that already failed. If the failure cannot be repaired without a decision or an input "
-            "you do not have, push nothing and say so in the report.\n\n")
+            f"you do not have, {no_delivery} and say so in the report.\n\n")
 
 
-REPAIR_DELIVERY = """\
+_REPAIR_RULES = """\
 REPAIR RULES
 - The orchestrator owns the board for this attempt. Do not change the status, do not tick checkboxes and do not post
   comments: it records the attempt, runs the check again and sets the status.
@@ -608,19 +612,33 @@ REPAIR RULES
   `pytest.mark.skip`, `xfail`, `assumeTrue`-style guards), weaken or remove an assertion, or edit anything under
   `factory/scenarios/`. The diff is checked mechanically; a repair that does any of this is rejected, counts as a failed
   attempt and escalates the issue to Blocked at once. If the only way to make the check pass is one of those,
-  push nothing and report that a decision is needed.
+  {no_delivery} and report that a decision is needed.
+"""
+
+_REPAIR_PROTECTED_ACTIONS = """\
+- Never publish, release, tag, deploy, delete, change repository or organisation settings, or read secrets or the keys
+  folder. Never revert or rewrite pushed history."""
+
+REPAIR_DELIVERY = _REPAIR_RULES.format(no_delivery="push nothing") + """\
 - Run the repository's tests locally before you push.
 - Commit with a clear message ending with the line `Co-Authored-By: {co_author}`.
 - Then `git pull --rebase origin {branch}` and `git push origin HEAD:{branch}`. Never force-push. No pull request.
   If a push races another agent, rebase and retry. If the push is rejected, STOP and report it.
-- Never publish, release, tag, deploy, delete, change repository or organisation settings, or read secrets or the keys
-  folder. Never revert or rewrite pushed history."""
+""" + _REPAIR_PROTECTED_ACTIONS
+
+REPAIR_EXECUTOR_DELIVERY = _REPAIR_RULES.format(no_delivery="leave the clone unchanged") + """\
+- Leave the repair uncommitted. Do not run `git add`, `git commit`, `git pull`, `git push` or any other command that
+  writes to `.git`. Run the repository's tests locally before you exit.
+- After you exit, the executor checks the changed and untracked files against the allowed and read-only paths. It
+  commits the allowed repair, pushes it to `{branch}`, and verifies the commit on origin. The orchestrator records the
+  commit on the issue. No pull request.
+""" + _REPAIR_PROTECTED_ACTIONS
 
 REPAIR_REPORT = """\
 FINAL REPORT (brief, this form only)
 Diagnosis: <one or two lines: the cause of the failure>
 Changed: <what you changed and why, or nothing>
-Result: pushed <full SHA> on {repo} {branch} | nothing pushed
+Result: {result}
 Needed: <only when nothing could be repaired: the decision or input required, or none>"""
 
 
@@ -698,11 +716,13 @@ class Repairer:
         self._event("repair_start", issue=t.key, attempt=k, ordinal=ordinal, limit=self.limit, base_sha=pre,
                     source=failure.source, **(route.attrs() if route is not None else {}))
         workdir = f"{t.workdir}-r{k}"
-        brief = make_brief(BriefInfo(k, ordinal, self.limit, failure, previous, pre, workdir))
-        req = RunRequest(key=t.key, repo=t.repo, number=t.number, title=t.title, attempt=t.run_attempt, brief=brief,
+        info = BriefInfo(k, ordinal, self.limit, failure, previous, pre, workdir)
+        req = RunRequest(key=t.key, repo=t.repo, number=t.number, title=t.title, attempt=t.run_attempt, brief=make_brief(info),
                          workdir=workdir, clone_url=t.clone_url, default_branch=t.default_branch, base_sha=pre,
                          project=t.project, owner=t.owner, allowed_paths=t.allowed_paths,
-                         read_only_paths=t.read_only_paths, env={"DARKFACTORY_REPAIR_ATTEMPT": str(k)})
+                         read_only_paths=t.read_only_paths, env={"DARKFACTORY_REPAIR_ATTEMPT": str(k)},
+                         executor_brief=make_brief(replace(info, executor_delivery=True)) if t.commit_message else "",
+                         commit_message=t.commit_message, co_author=t.co_author)
         t0 = time.monotonic()
         try:
             if route is not None and self._runner is not None:
@@ -730,11 +750,23 @@ class Repairer:
         guard: GuardReport | None = None
         run_note = ("" if result.ok else
                     f"the subagent run ended badly ({result.error or ('timed out' if result.timed_out else f'exit code {result.exit_code}')}); ")
-        try:
-            post: str | None = self.tip(t.clone_url)
-        except Exception as exc:
+        delivery = result.details.get("delivery") or {}
+        delivery_status = delivery.get("status")
+        if delivery_status == PUSHED:
+            # Use the verified repair commit even if another worker has since pushed to the same branch.
+            post = delivery["head_sha"]
+        elif delivery_status in (REFUSED, FAILED):
             post = None
-            rec.result, rec.still_failing = "failed", one_line(f"{run_note}the revision after the attempt could not be read: {exc}", 400)
+            rec.result, stop = "failed", "error"
+            rec.still_failing = one_line(f"Executor delivery ended with status `{delivery_status}`. {delivery['reason']}", 400)
+        elif delivery or result.details.get("delivery_by") == "executor":
+            post = pre
+        else:
+            try:
+                post = self.tip(t.clone_url)
+            except Exception as exc:
+                post = None
+                rec.result, rec.still_failing = "failed", one_line(f"{run_note}the revision after the attempt could not be read: {exc}", 400)
         if post is not None and post == pre:
             rec.result = "failed"
             rec.still_failing = one_line(f"{run_note}no commit was pushed, so the failure stands: " + (report.get("needed") or failure.log[-200:]), 400)
@@ -775,15 +807,23 @@ class Repairer:
 
     # -- comments
     def _attempt_comment(self, t, rec: AttemptRecord, ordinal, pre, post, guard, result: RunResult, verdict) -> str:
+        delivery_status = (result.details.get("delivery") or {}).get("status")
+        changed = "nothing was pushed" if post in (None, pre) else "see the commits below"
+        if delivery_status == FAILED:
+            changed = "the executor could not verify a repair commit"
+        fixed = (". The gate passes again on the default branch. Status set to In Review." if delivery_status == PUSHED else
+                 f". The gate passes again at `{post}`; status set to In Review.")
         parts = [format_attempt_marker(t.key, rec.attempt, t.run_attempt, result=rec.result),
                  f"## Repair attempt {ordinal} of {self.limit}: {rec.result}", "",
                  f"**Diagnosed:** {rec.diagnosed}",
-                 f"**Changed:** " + (rec.changed or ("nothing was pushed" if post in (None, pre) else "see the commits below")),
-                 f"**Result:** {rec.result}" + {"fixed": ". The gate passes again at `%s`; status set to In Review." % post,
+                 f"**Changed:** {rec.changed or changed}",
+                 f"**Result:** {rec.result}" + {"fixed": fixed,
                                                 "failed": ".",
                                                 "rejected": ". The attempt broke a repair guard and is not accepted."}[rec.result],
                  f"**Still failing:** {rec.still_failing or 'nothing: the check passes'}", ""]
-        if post and post != pre:
+        if delivery_status == PUSHED:
+            parts.append(f"The executor verified repair commit `{post}` on `{t.default_branch}`. The attempt started from `{pre}`.")
+        elif post and post != pre:
             parts.append(f"Revisions: `{pre}` before, `{post}` after.")
         if guard:
             if guard.commits:

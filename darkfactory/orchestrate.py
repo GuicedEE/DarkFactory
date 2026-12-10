@@ -27,7 +27,8 @@ scenario-author subagent run through the same executor, before any implementer e
 after the board shows the scenario or skip, with the scenario location read-only. ``--no-scenario-author`` restores the
 earlier behaviour of holding such an issue.
 
-No service, no leases, no credential store. One operator runs one orchestrator per board at a time.
+One pass per board can run at a time within a process. Independent processes use the workflow's board concurrency group
+or operator serialization.
 """
 from __future__ import annotations
 
@@ -38,6 +39,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed, wait, FIRST_COMPLETED
 from dataclasses import dataclass, field, replace
@@ -52,8 +54,9 @@ from darkfactory.runners import RunnerInfo, runner_from_env
 from darkfactory.executor import Executor, RunRequest, RunResult
 from darkfactory.ops import Ops
 from darkfactory.queue import QueueError, build_queue
-from darkfactory.repair import (DEFAULT_ATTEMPTS, REPAIR_DELIVERY, REPAIR_REPORT, BriefInfo, GuardReport, Repairer,
-                                Target, Verdict, VerifierOutcome, diagnosis_section, make_command_checker, neutralise)
+from darkfactory.repair import (DEFAULT_ATTEMPTS, REPAIR_DELIVERY, REPAIR_EXECUTOR_DELIVERY, REPAIR_REPORT, BriefInfo,
+                                GuardReport, Repairer, Target, Verdict, VerifierOutcome, diagnosis_section,
+                                make_command_checker, neutralise)
 from darkfactory.snapshot import Item, Snapshot
 from darkfactory.validate import BoardInvalid, ensure_valid
 
@@ -480,6 +483,10 @@ def effective_snapshot(snap: Snapshot, accept_in_review: bool) -> Snapshot:
 
 
 # ------------------------------------------------------------------------------------------ orchestrator
+
+_active_boards: set[tuple[str, int]] = set()
+_active_boards_lock = threading.Lock()
+
 
 class Orchestrator:
     def __init__(self, project: int, owner: str, ops: Ops, snapshot_fn: SnapshotFn, executor: Executor, plan: Plan,
@@ -1193,9 +1200,11 @@ class Orchestrator:
         """The diagnosis brief: the issue brief template, the failing log and the record of the earlier attempts."""
         it, f = c.item, c.resolved
         c2 = replace(c, base_sha=info.pre_sha, workdir=info.workdir)
-        c2.default_branch, c2.clone_url = c.default_branch, c.clone_url
         context = (f"Orchestrated run, attempt {c.attempt}, on project {self.project}. The delivered work failed an independent "
                    f"check and this is a repair attempt (a diagnosing subagent). {self.plan.get(c.key, it.repo, 'context', '')}").strip()
+        delivery = REPAIR_EXECUTOR_DELIVERY if info.executor_delivery else REPAIR_DELIVERY
+        report_result = ("edits ready for executor delivery | no edits" if info.executor_delivery else
+                         f"pushed <full SHA> on {it.repo} {c.default_branch} | nothing pushed")
         return render_brief(
             owner=self.owner, project=self.project, c=c2, plan=self.plan, push_mode=f["push_mode"],
             push_checked=f["push_checked"], push_authorisation=f["push_authorisation"], agents_md=f["agents_md"],
@@ -1203,14 +1212,15 @@ class Orchestrator:
             clone_root_note="The orchestrator removes the clone after your run when it is clean and fully pushed, and keeps it otherwise; do not delete it yourself.",
             intro=f'You are a diagnosing factory subagent repairing GitHub issue {it.repo}#{it.number} ("{it.title}").',
             diagnosis=diagnosis_section(info),
-            delivery=REPAIR_DELIVERY.format(co_author=self.plan.co_author, branch=c.default_branch),
-            final_report=REPAIR_REPORT.format(repo=it.repo, branch=c.default_branch))
+            delivery=delivery.format(co_author=self.plan.co_author, branch=c.default_branch),
+            final_report=REPAIR_REPORT.format(result=report_result), executor_delivery=info.executor_delivery)
 
     def _repair(self, c: Candidate, result: RunResult, failure: Verdict) -> IssueOutcome:
         """Up to ``repair_attempts`` diagnosing-subagent attempts; Blocked with a decision request when they are used up."""
         it = c.item
         t = Target(c.key, it.repo, it.number, it.title, c.clone_url, c.default_branch, c.attempt, self.project, self.owner,
-                   c.workdir, c.allowed_paths, c.read_only_paths)
+                   c.workdir, c.allowed_paths, c.read_only_paths,
+                   commit_message=f"Repair {self._commit_message(it)}", co_author=self.plan.co_author)
         routed = {}
         if self.router:
             routed = dict(route=lambda _t: self._route(it, "diagnoser"),
@@ -1239,6 +1249,22 @@ class Orchestrator:
 
     def run_pass(self) -> bool:
         """One slice. Returns True when at least one subagent was dispatched."""
+        board = (self.owner.casefold(), self.project)
+        with _active_boards_lock:
+            active = board in _active_boards
+            if not active:
+                _active_boards.add(board)
+        if active:
+            self.log(f"  {self.owner} project {self.project} already has an active pass in this process")
+            return False
+        try:
+            # Cover planning through the final run marker, including verification and repair.
+            return self._run_pass()
+        finally:
+            with _active_boards_lock:
+                _active_boards.remove(board)
+
+    def _run_pass(self) -> bool:
         self._pass += 1
         snap = self._validated()
         self._remember(snap)

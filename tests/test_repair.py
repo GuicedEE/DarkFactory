@@ -17,6 +17,7 @@ from pathlib import Path
 
 from darkfactory import orchestrate as orch
 from darkfactory import repair
+from darkfactory.delivery import PUSHED, REFUSED, Delivery
 from darkfactory.executor import RunResult
 from darkfactory.orchestrate import run_git
 from darkfactory.repair import (AttemptRecord, GuardError, GuardReport, VerifierOutcome, Verdict, check_diff,
@@ -436,6 +437,37 @@ class InjectedFailureIsRepaired(RepairBase):
         self.assertEqual({k: o.outcome for k, o in report.outcomes.items()}, {k: "review" for k in (A, B, C, D, E)})
         self.assertEqual(report.exit_code, 0)
 
+    def test_executor_repair_comment_uses_the_delivered_sha_after_the_branch_advances(self):
+        revisions = {}
+
+        def execute(req, _):
+            revisions["repair"] = self.remote.push_change(FIX_CHANGE, workdir=req.workdir)
+            revisions["later"] = self.remote.push_change({"unrelated.txt": "another issue\n"})
+            delivery = Delivery(PUSHED, head_sha=revisions["repair"], branch=req.default_branch, base_sha=req.base_sha)
+            return RunResult(ok=True, exit_code=0, details={"delivery": delivery.to_dict()})
+
+        h = self.harness([execute])
+        report = h.run(git=run_git, repair_attempts=2, verifier=Gate(), max_slices=1)
+        self.assertEqual(report.outcomes[A].outcome, "review")
+        comment = next(c for c in h.comments(A) if "result=fixed" in c)
+        self.assertIn("The gate passes again on the default branch.", comment)
+        self.assertIn(f"executor verified repair commit `{revisions['repair']}`", comment)
+        self.assertNotIn(revisions["later"], comment)
+
+    def test_refused_executor_delivery_cannot_claim_a_concurrent_fix(self):
+        def execute(req, _):
+            self.remote.push_change(FIX_CHANGE)
+            delivery = Delivery(REFUSED, reason="outside.txt is outside the allowed paths", branch=req.default_branch)
+            return RunResult(ok=False, exit_code=0, details={"delivery": delivery.to_dict()})
+
+        h = self.harness([execute])
+        gate = Gate()
+        report = h.run(git=run_git, repair_attempts=2, verifier=gate, max_slices=1)
+        self.assertEqual(report.outcomes[A].outcome, "blocked")
+        self.assertEqual(gate.calls, 1)
+        self.assertEqual([(a.attempt, a.result) for a in self.attempts(h)], [(1, "failed")])
+        self.assertIn("status `refused`. outside.txt", self.all_text(h))
+
     def test_first_attempt_repairs_and_the_second_is_never_used(self):
         h = self.harness([agent(self.remote, FIX_CHANGE)])
         report = h.run(git=run_git, repair_attempts=2, verifier=Gate())
@@ -476,6 +508,12 @@ class InjectedFailureIsRepaired(RepairBase):
         self.assertIn("repair attempt 2 of 2", second.brief)
         self.assertIn("attempt 1: failed", second.brief)                         # the record of the previous attempt
         self.assertIn("Do not repeat an approach that already failed", second.brief)
+        self.assertIn("Leave the repair uncommitted", first.executor_brief)
+        self.assertIn("Do not change the status", first.executor_brief)
+        self.assertIn("may NOT delete a test file", first.executor_brief)
+        self.assertNotIn("git pull --rebase origin", first.executor_brief)
+        self.assertEqual(first.commit_message, f"Repair {first.title} (DarkFactory#{first.number})")
+        self.assertEqual(first.co_author, h.plan.co_author)
         self.assertEqual(second.env["DARKFACTORY_REPAIR_ATTEMPT"], "2")
         self.assertTrue(first.workdir.endswith("-a1-r1") and second.workdir.endswith("-a1-r2"))
         self.assertEqual(first.base_sha, base)
