@@ -28,6 +28,8 @@ For attempt k (numbered per issue, never reused):
 
 After `N` attempts without a `fixed`, the issue is escalated.
 
+With `--log-dir`, each repair's brief and output filenames include the issue's repair attempt number `k` after the run attempt number. Claude uses `<repo>-<n>-a<run>-r<k>.brief.md` and `.out.json`. Codex uses `<repo>-<n>-a<run>-r<k>-codex.brief.md` and `.out.txt`. Each repair has its own files alongside the original run's logs. The issue comment summarises the repair, and Claude keeps its repair clone when it is dirty or has unpushed commits.
+
 ## What is recorded, and how a re-run counts it
 
 Everything is a comment on the issue; nothing else is stored.
@@ -94,7 +96,6 @@ The guard rejects, it does not undo. If the subagent pushed a violating commit, 
 ## Other limits
 
 * Repairs run one at a time on the orchestrator's main thread. Other subagents already started keep running in their own threads, but their results are processed after the repair ends.
-* The executor logs of a repair (`<repo>-<n>-a<attempt>.brief.md` and `.out.json` under `--log-dir`) use the original run's attempt number, so they replace the original run's logs for the same issue. The brief and output of each repair attempt are summarised in its issue comment; the claude executor's clone for a repair is `<original clone>-r<k>` and is kept when it is dirty or unpushed.
 * `--repair-attempts` applies to gates that exist. With neither `--verify` nor `--check` there is nothing to fail and nothing to repair.
 * A repair brief has the same allowed paths as the original, so a failure whose cause is outside them cannot be repaired and ends escalated.
 * A real subagent run has not been made: the local `claude` CLI is not logged in. The diagnosing subagent is exercised through the `Executor` interface with a fake that clones, commits and pushes to a local bare repository, as a real one would.

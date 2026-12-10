@@ -195,11 +195,17 @@ def finish_clone(req: RunRequest, run_ok: bool, keep: bool) -> tuple[str | None,
     return None, "removed"
 
 
+def _log_stem(req: RunRequest) -> str:
+    stem = f"{req.repo.replace('/', '-')}-{req.number}-a{req.attempt}"
+    repair = req.env.get("DARKFACTORY_REPAIR_ATTEMPT")
+    return f"{stem}-r{repair}" if repair else stem
+
+
 def _write_log(log_dir: str | None, req: RunRequest, name: str, text: str) -> str | None:
     if not log_dir:
         return None
     os.makedirs(log_dir, exist_ok=True)
-    path = os.path.join(log_dir, f"{req.repo.replace('/', '-')}-{req.number}-a{req.attempt}.{name}")
+    path = os.path.join(log_dir, f"{_log_stem(req)}.{name}")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)
     return path

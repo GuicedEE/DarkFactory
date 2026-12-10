@@ -214,6 +214,33 @@ class ClaudeRun(unittest.TestCase):
         self.assertFalse([a for a in started if "push" in a and a[0] == "git"])
 
 
+class ClaudeLogs(unittest.TestCase):
+    def test_original_and_two_repairs_keep_their_briefs_and_outputs(self):
+        stub = [sys.executable, "-c", "import json, sys; print(json.dumps({'result': sys.stdin.read()}))"]
+        with tempfile.TemporaryDirectory() as d:
+            logs = Path(d)
+            executor = ClaudeExecutor(stub, clone=False, log_dir=d)
+            runs = [
+                ("original", {}, "local-smoke-1-a37"),
+                ("repair five", {"DARKFACTORY_REPAIR_ATTEMPT": "5"}, "local-smoke-1-a37-r5"),
+                ("repair six", {"DARKFACTORY_REPAIR_ATTEMPT": "6"}, "local-smoke-1-a37-r6"),
+            ]
+            results = [
+                executor.run(request(logs, "unused", attempt=37, brief=brief, env=env))
+                for brief, env, _ in runs
+            ]
+
+            for (brief, _, stem), result in zip(runs, results):
+                with self.subTest(stem=stem):
+                    self.assertTrue(result.ok, result)
+                    brief_log = logs / f"{stem}.brief.md"
+                    output_log = logs / f"{stem}.out.json"
+                    self.assertEqual(Path(result.details["brief_log"]), brief_log)
+                    self.assertEqual(Path(result.details["output_log"]), output_log)
+                    self.assertEqual(brief_log.read_text(encoding="utf-8"), brief)
+                    self.assertEqual(json.loads(output_log.read_text(encoding="utf-8")), {"result": brief})
+
+
 class ClaudeUsage(unittest.TestCase):
     def run_result(self, payload):
         stub = [sys.executable, "-c", "import sys; print(sys.argv[1])", json.dumps(payload)]

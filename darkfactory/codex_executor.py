@@ -41,7 +41,7 @@ import subprocess
 import time
 
 from darkfactory import delivery as dlv
-from darkfactory.executor import (ExecutorError, RunRequest, RunResult, _Procs, _rmtree, assert_no_bypass,
+from darkfactory.executor import (ExecutorError, RunRequest, RunResult, _Procs, _log_stem, _rmtree, assert_no_bypass,
                                   finish_clone, prepare_clone, subagent_env, tail)
 
 SANDBOXES = ("read-only", "workspace-write")
@@ -231,8 +231,7 @@ class CodexExecutor:
         if not self.log_dir:
             return None
         os.makedirs(self.log_dir, exist_ok=True)
-        repair = req.env.get("DARKFACTORY_REPAIR_ATTEMPT")
-        stem = f"{req.repo.replace('/', '-')}-{req.number}-a{req.attempt}" + (f"-r{repair}" if repair else "") + "-codex"
+        stem = f"{_log_stem(req)}-codex"
         path, n = os.path.join(self.log_dir, f"{stem}.{name}"), 1
         while os.path.exists(path):      # a second try of the same attempt (a fallback) never overwrites the first
             n += 1
