@@ -248,6 +248,8 @@ jobs:
           permission-issues: write
           permission-metadata: read
           permission-organization-projects: write
+          # Lets an implementer deliver changes to workflow files (maintainer decision, 11 Dec 2026). Without it GitHub rejects the push.
+          permission-workflows: write
 
       - name: Use the App as the gh and git identity
         if: env.DF_BLOCKED != 'true'
