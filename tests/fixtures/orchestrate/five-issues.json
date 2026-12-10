@@ -1,0 +1,137 @@
+{
+  "complete": true,
+  "fetched_at": "2026-12-10T12:00:00Z",
+  "items": [
+    {
+      "archived": false,
+      "blocked_by": [],
+      "blocker_states": {},
+      "body": "<!-- dark-factory:A01 -->\n## Outcome\n\nA parses.\n\n## Prerequisites\n\nNone. This issue can start immediately.\n\nNative blocked-by links are authoritative.\n\n## Acceptance and evidence\n\n- [ ] A parses.\n- [ ] Record exact revisions, commands, actual results and limitations on this issue.\n",
+      "estimate": 1,
+      "forecast_finish": "2026-12-14",
+      "forecast_start": "2026-12-14",
+      "labels": [
+        "dark-factory",
+        "factory-tooling",
+        "kind: implementation"
+      ],
+      "number": 101,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DarkFactory",
+      "state": "OPEN",
+      "status": "Ready",
+      "title": "Fixture A: parser",
+      "workstream": "Execution infrastructure"
+    },
+    {
+      "archived": false,
+      "blocked_by": [],
+      "blocker_states": {},
+      "body": "<!-- dark-factory:B01 -->\n## Outcome\n\nB defines the schema.\n\n## Prerequisites\n\nNone. This issue can start immediately.\n\nNative blocked-by links are authoritative.\n\n## Acceptance and evidence\n\n- [ ] B defines the schema.\n- [ ] Record exact revisions, commands, actual results and limitations on this issue.\n",
+      "estimate": 1,
+      "forecast_finish": "2026-12-14",
+      "forecast_start": "2026-12-14",
+      "labels": [
+        "dark-factory",
+        "factory-tooling",
+        "kind: implementation"
+      ],
+      "number": 201,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/Services",
+      "state": "OPEN",
+      "status": "Ready",
+      "title": "Fixture B: schema",
+      "workstream": "Execution infrastructure"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DarkFactory#101"
+      ],
+      "blocker_states": {
+        "GuicedEE/DarkFactory#101": "OPEN"
+      },
+      "body": "<!-- dark-factory:C01 -->\n## Outcome\n\nC runs on A.\n\n## Prerequisites\n\n- [A01: Fixture A: parser](https://github.com/GuicedEE/DarkFactory/issues/101)\n\nNative blocked-by links are authoritative.\n\n## Acceptance and evidence\n\n- [ ] C runs on A.\n- [ ] Record exact revisions, commands, actual results and limitations on this issue.\n",
+      "estimate": 1,
+      "forecast_finish": "2026-12-15",
+      "forecast_start": "2026-12-15",
+      "labels": [
+        "dark-factory",
+        "factory-tooling",
+        "kind: implementation"
+      ],
+      "number": 102,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DarkFactory",
+      "state": "OPEN",
+      "status": "Blocked",
+      "title": "Fixture C: engine",
+      "workstream": "Execution infrastructure"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DarkFactory#101"
+      ],
+      "blocker_states": {
+        "GuicedEE/DarkFactory#101": "OPEN"
+      },
+      "body": "<!-- dark-factory:D01 -->\n## Outcome\n\nD documents A.\n\n## Prerequisites\n\n- [A01: Fixture A: parser](https://github.com/GuicedEE/DarkFactory/issues/101)\n\nNative blocked-by links are authoritative.\n\n## Acceptance and evidence\n\n- [ ] D documents A.\n- [ ] Record exact revisions, commands, actual results and limitations on this issue.\n",
+      "estimate": 1,
+      "forecast_finish": "2026-12-15",
+      "forecast_start": "2026-12-15",
+      "labels": [
+        "dark-factory",
+        "factory-tooling",
+        "kind: implementation"
+      ],
+      "number": 103,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DarkFactory",
+      "state": "OPEN",
+      "status": "Blocked",
+      "title": "Fixture D: docs",
+      "workstream": "Execution infrastructure"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DarkFactory#102",
+        "GuicedEE/Services#201"
+      ],
+      "blocker_states": {
+        "GuicedEE/DarkFactory#102": "OPEN",
+        "GuicedEE/Services#201": "OPEN"
+      },
+      "body": "<!-- dark-factory:E01 -->\n## Outcome\n\nE joins C and B.\n\n## Prerequisites\n\n- [C01: Fixture C: engine](https://github.com/GuicedEE/DarkFactory/issues/102)\n- [B01: Fixture B: schema](https://github.com/GuicedEE/Services/issues/201)\n\nNative blocked-by links are authoritative.\n\n## Acceptance and evidence\n\n- [ ] E joins C and B.\n- [ ] Record exact revisions, commands, actual results and limitations on this issue.\n",
+      "estimate": 1,
+      "forecast_finish": "2026-12-17",
+      "forecast_start": "2026-12-17",
+      "labels": [
+        "dark-factory",
+        "factory-tooling",
+        "kind: implementation"
+      ],
+      "number": 202,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/Services",
+      "state": "OPEN",
+      "status": "Blocked",
+      "title": "Fixture E: integration",
+      "workstream": "Execution infrastructure"
+    }
+  ],
+  "owner": "GuicedEE",
+  "project": 99
+}

@@ -1,0 +1,946 @@
+"""Orchestrate subagent fan-out over the ready queue of a board. See docs/orchestrate.md.
+
+::
+
+    python -m darkfactory.orchestrate <project> [--owner GuicedEE] [--plan plan.json] [--max-parallel 4]
+        [--max-slices N] [--resume-interrupted] [--dry-run] [--executor claude|command|fake] ...
+
+Each pass fetches a fresh snapshot, calls :func:`darkfactory.validate.ensure_valid` (and refuses to start anything
+when the board has errors or the snapshot is incomplete), resolves the slices, promotes issues whose blockers are
+satisfied, picks the dispatchable Ready issues of the first slice that may run together, and for each one builds a
+brief (docs/templates/dark-factory-subagent-brief.md in DevelopmentSuite), records a run marker, sets In Progress and
+runs an :class:`~darkfactory.executor.Executor`. The outcome is read back from the board: In Review is success,
+Blocked is a stop, and neither the orchestrator nor the executor interface can open a pull request or push.
+
+State lives on the board: the Status field and a run marker comment per attempt::
+
+    <!-- dark-factory:run issue=owner/repo#n attempt=k state=started -->
+    <!-- dark-factory:run issue=owner/repo#n attempt=k state=finished outcome=review|blocked|failed -->
+
+No service, no leases, no credential store. One operator runs one orchestrator per board at a time.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
+from fnmatch import fnmatchcase
+from pathlib import Path
+from typing import Callable
+
+from darkfactory.executor import Executor, RunRequest, RunResult
+from darkfactory.ops import Ops
+from darkfactory.queue import QueueError, build_queue
+from darkfactory.snapshot import Item, Snapshot
+from darkfactory.validate import BoardInvalid, ensure_valid
+
+READY, IN_PROGRESS, IN_REVIEW, BLOCKED, DONE = "Ready", "In Progress", "In Review", "Blocked", "Done"
+PUSH_MODES = ("Direct push", "PR required (operator bypass)", "Read-only (archived)", "Unverified")
+
+SnapshotFn = Callable[[], Snapshot]
+GitFn = Callable[[list[str]], str]
+EventFn = Callable[[dict], None]
+
+
+class Refused(RuntimeError):
+    """The run must not dispatch. ``kind`` is invalid, incomplete, unreadable, preflight or setup."""
+
+    def __init__(self, kind: str, message: str):
+        super().__init__(message)
+        self.kind = kind
+
+
+# ------------------------------------------------------------------------------------------ run markers
+
+_MARKER = re.compile(r"<!--\s*dark-factory:run\b([^>]*?)-->")
+_ATTR = re.compile(r"(\w+)=(\S+)")
+
+
+@dataclass(frozen=True)
+class Marker:
+    issue: str
+    attempt: int
+    state: str                     # started | finished
+    outcome: str | None = None     # review | blocked | failed (finished only)
+
+
+def format_marker(key: str, attempt: int, state: str, outcome: str | None = None) -> str:
+    extra = f" outcome={outcome}" if outcome else ""
+    return f"<!-- dark-factory:run issue={key} attempt={attempt} state={state}{extra} -->"
+
+
+def parse_markers(comments: list[str], key: str) -> list[Marker]:
+    """Run markers for ``key`` in comment order. Markers of other issues and malformed markers are ignored."""
+    out: list[Marker] = []
+    for text in comments:
+        for m in _MARKER.finditer(text):
+            a = dict(_ATTR.findall(m.group(1)))
+            if a.get("issue") == key and a.get("attempt", "").isdigit() and a.get("state") in ("started", "finished"):
+                out.append(Marker(key, int(a["attempt"]), a["state"], a.get("outcome")))
+    return out
+
+
+@dataclass(frozen=True)
+class History:
+    markers: tuple[Marker, ...] = ()
+
+    @property
+    def attempt(self) -> int:
+        return max((m.attempt for m in self.markers), default=0)
+
+    @property
+    def last(self) -> Marker | None:
+        return self.markers[-1] if self.markers else None
+
+    @property
+    def interrupted(self) -> bool:
+        """The latest marker is a start with no finish: a run that never reported an end."""
+        return bool(self.last and self.last.state == "started")
+
+
+def history(comments: list[str], key: str) -> History:
+    return History(tuple(parse_markers(comments, key)))
+
+
+# -------------------------------------------------------------------------------------------- the plan
+
+@dataclass
+class Plan:
+    """Operator inputs the board cannot carry: allowed paths, push modes, scenario locations and clone placement.
+
+    JSON shape (every key optional except what the brief contract requires per issue)::
+
+        {"clone_root": "...", "co_author": "...", "maintainer_checkout": "...",
+         "defaults": {"agents_md": "AGENTS.md", "skills": "none"},
+         "repos": {"owner/repo": {"push_mode": "Direct push", "push_checked": "2026-12-10", "clone_url": "...",
+                                  "push_authorisation": "...", "agents_md": "AGENTS.md", "skills": "none"}},
+         "issues": {"owner/repo#n": {"allowed_paths": ["src/**"], "context": "...", "scenario": "...",
+                                     "skills": "...", "agents_md": "...", "read_only_paths": ["..."]}}}
+
+    Lookup order for a field is the issue, then its repository, then ``defaults``.
+    """
+    clone_root: str | None = None
+    co_author: str = "Claude <noreply@anthropic.com>"
+    maintainer_checkout: str | None = None
+    defaults: dict = field(default_factory=dict)
+    repos: dict = field(default_factory=dict)
+    issues: dict = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Plan":
+        known = {"clone_root", "co_author", "maintainer_checkout", "defaults", "repos", "issues"}
+        extra = set(d) - known
+        if extra:
+            raise ValueError(f"unknown plan key(s): {sorted(extra)}")
+        return cls(**d)
+
+    @classmethod
+    def load(cls, path: str) -> "Plan":
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return cls.from_dict(json.load(fh))
+        except (OSError, ValueError, TypeError) as exc:
+            raise Refused("setup", f"cannot read plan {path}: {exc}") from exc
+
+    def get(self, key: str, repo: str, name: str, default=None):
+        for scope in (self.issues.get(key, {}), self.repos.get(repo, {}), self.defaults):
+            if name in scope:
+                return scope[name]
+        return default
+
+
+# ------------------------------------------------------------------------------------- allowed paths
+
+def _literal_prefix(pattern: str) -> tuple[str, bool]:
+    p = pattern.replace("\\", "/").strip().lstrip("./")
+    for i, ch in enumerate(p):
+        if ch in "*?[":
+            return p[:i], True
+    return p, False
+
+
+def paths_overlap(a: str, b: str) -> bool:
+    """Conservative overlap test between two allowed-path entries (files, directories or globs)."""
+    pa, wa = _literal_prefix(a)
+    pb, wb = _literal_prefix(b)
+    if not wa and not wb:
+        da, db = pa.rstrip("/"), pb.rstrip("/")
+        return da == db or da.startswith(db + "/") or db.startswith(da + "/")
+    # A glob covers everything under its literal prefix, so two globs overlap when either prefix contains the
+    # other, and a literal overlaps a glob when it lies under the glob's prefix. A glob such as ``**`` has an
+    # empty prefix and overlaps everything.
+    if wa and wb:
+        return pa.startswith(pb) or pb.startswith(pa)
+    prefix, lit = (pa, pb) if wa else (pb, pa)
+    return lit.startswith(prefix) or (lit.rstrip("/") + "/").startswith(prefix)
+
+
+def disjoint(a: list[str], b: list[str]) -> bool:
+    """True only when both sides declare paths and no entry of one overlaps an entry of the other."""
+    return bool(a) and bool(b) and not any(paths_overlap(x, y) for x in a for y in b)
+
+
+# -------------------------------------------------------------------------------------------- the brief
+
+@dataclass
+class Candidate:
+    item: Item
+    attempt: int
+    hist: History
+    allowed_paths: list[str]
+    read_only_paths: list[str]
+    resume: bool = False                 # re-dispatch of an interrupted run
+    resolved: dict = field(default_factory=dict)   # brief fields resolved from the plan and the issue
+    # filled in when the batch is chosen
+    default_branch: str = ""
+    base_sha: str = ""
+    clone_url: str = ""
+    brief: str = ""
+    workdir: str = ""
+
+    @property
+    def key(self) -> str:
+        return self.item.key
+
+
+SCENARIO_RE = re.compile(r"^\s*Scenario:\s*(factory/scenarios/\S+.*|skipped\b.*)$", re.I | re.M)
+
+_DELIVERY = """\
+DELIVERY RULES
+- Resolve the board identifiers, do not hard-code them:
+    gh project view {project} --owner {owner} --format json --jq .id
+    gh project field-list {project} --owner {owner} --format json --jq '.fields[] | select(.name=="Status") | {{id, options: [.options[] | {{name, id}}]}}'
+    gh project item-list {project} --owner {owner} --limit 200 --format json --jq '.items[] | select(.content.repository=="{repo}" and .content.number=={number}) | .id'
+- The orchestrator has already set the status to In Progress and recorded the run. Do not start a second run.
+- Commit with a clear message ending with the line `Co-Authored-By: {co_author}`.
+- Then `git pull --rebase origin {branch}` and `git push origin HEAD:{branch}`. Never force-push. No pull request.
+  If a push races another agent, rebase and retry.
+- If the push is rejected, or a protected action is needed, STOP: do not work around it. Set Blocked,
+  post the Blocked comment (Attempted, Stopped by, Needed), and report.
+- After the push, verify the commit on origin/{branch}. Then tick the satisfied acceptance checkboxes
+  in the issue body (`gh issue edit {number} --repo {repo} --body-file <file>`), leave the others
+  unticked, and post the evidence comment in the template form.
+- Set the status to In Review. Never set Done and never close the issue.
+- Never publish, release, tag, deploy, delete, change repository or organisation settings, or read
+  secrets or the keys folder."""
+
+
+def render_brief(*, owner: str, project: int, c: Candidate, plan: Plan, push_mode: str, push_checked: str,
+                 push_authorisation: str | None, agents_md: str, skills: str, scenario: str, context: str,
+                 concurrent: list[tuple[str, list[str]]], clone_root_note: str) -> str:
+    """The brief of docs/templates/dark-factory-subagent-brief.md for one issue, every field filled."""
+    it = c.item
+    repo, n = it.repo, it.number
+    url = f"https://github.com/{repo}/issues/{n}"
+    mode_line = f"- Push mode (guardrails table, checked {push_checked}): {push_mode}."
+    if push_mode == "PR required (operator bypass)":
+        mode_line += f"\n  Direct push is authorised for this issue: {push_authorisation}"
+    read_first = plan.get(c.key, repo, "read_first") or (
+        f"`gh issue view {n} --repo {repo} --comments`. Its Outcome, Scope\nand Acceptance sections are your specification. URL: {url}")
+    deliverables = "\n".join(f"{i}. `{p}`: owned by this issue." for i, p in enumerate(c.allowed_paths, 1))
+    read_only = ("\n".join(f"- `{p}` is read-only for you." for p in c.read_only_paths) + "\n") if c.read_only_paths else ""
+    others = "\n".join(f"{k} owns {', '.join('`' + p + '`' for p in paths)}. Your allowed paths are disjoint from these."
+                       for k, paths in concurrent) or "None."
+    delivery = plan.get(c.key, repo, "delivery_rules") or _DELIVERY.format(
+        project=project, owner=owner, repo=repo, number=n, branch=c.default_branch,
+        co_author=plan.co_author)
+    maint = plan.maintainer_checkout or "any existing checkout of this repository"
+    return f"""You are a factory subagent delivering GitHub issue {repo}#{n} ("{it.title}").
+Read it first: {read_first}
+It is an item on org project {project}.
+
+CONTEXT
+{context}
+
+REPOSITORY
+- Owning repository: {repo}, default branch {c.default_branch}, base revision {c.base_sha}.
+{mode_line}
+- AGENTS.md: {agents_md}.
+- Selected skills: {skills}.
+- Scenario: {scenario}. Read-only and not in your allowed paths. If there is neither, set Blocked and stop; do not write the scenario yourself.
+
+ISOLATION
+Work only in the isolated clone at {c.workdir}. Do not touch {maint}, which may have unrelated
+uncommitted changes. Finish with `git status` clean and `git log origin/{c.default_branch}..HEAD` empty. {clone_root_note}
+If a push is rejected, leave the clone in place and name its path and the unpushed commit in your comment.
+
+DELIVERABLES (the only paths you may create or edit)
+{deliverables}
+{read_only}Do not touch any other file.
+
+CONCURRENT BRIEFS
+{others}
+Issues in the same repository run one after another unless their allowed paths are disjoint and
+declared here.
+
+{delivery}
+
+FINAL REPORT (brief, this form only)
+Issue: {repo}#{n}
+Status: In Review | Blocked
+Commits: <full SHA> on {repo} {c.default_branch}, or none
+Files: <paths changed>
+Acceptance: <met>/<total> met; unmet: <items or none>
+Evidence: <URL of the evidence comment>
+Blocked or surprising: <one or two lines, or none>
+"""
+
+
+def run_git(args: list[str]) -> str:
+    r = subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode:
+        raise RuntimeError(f"git {' '.join(args[:3])} failed: {r.stderr.strip()[:300]}")
+    return r.stdout
+
+
+def resolve_base(git: GitFn, clone_url: str) -> tuple[str, str]:
+    """(default branch, tip SHA) of a remote, from ``git ls-remote --symref``. A read-only call."""
+    out = git(["ls-remote", "--symref", clone_url, "HEAD"])
+    branch = sha = ""
+    for line in out.splitlines():
+        if line.startswith("ref:"):
+            branch = line.split()[1].removeprefix("refs/heads/")
+        elif line.endswith("\tHEAD") or line.endswith(" HEAD"):
+            sha = line.split()[0]
+    if not branch or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise RuntimeError(f"cannot read the default branch and revision of {clone_url}")
+    return branch, sha
+
+
+# --------------------------------------------------------------------------------------------- report
+
+@dataclass
+class IssueOutcome:
+    key: str
+    attempt: int
+    outcome: str                  # review | done | blocked | failed
+    detail: str = ""
+    elapsed_s: float = 0.0
+    verified: object = None
+
+
+@dataclass
+class RunReport:
+    refused: str | None = None            # reason the run did not start or had to stop
+    refusal_kind: str | None = None
+    passes: int = 0
+    outcomes: dict[str, IssueOutcome] = field(default_factory=dict)
+    promoted: list[str] = field(default_factory=list)
+    interrupted: list[str] = field(default_factory=list)       # In Progress with a run that never ended; not restarted
+    foreign: list[str] = field(default_factory=list)           # In Progress without a run marker; not touched
+    held: dict[str, list[str]] = field(default_factory=dict)   # Ready but not dispatchable (incomplete brief, repo busy)
+    waiting: dict[str, str] = field(default_factory=dict)      # unfinished and not dispatched, with the reason
+
+    @property
+    def exit_code(self) -> int:
+        if self.refused:
+            return 2
+        bad = any(o.outcome in ("blocked", "failed") for o in self.outcomes.values())
+        return 1 if (bad or self.interrupted or self.held) else 0
+
+    def to_dict(self) -> dict:
+        return {"refused": self.refused, "refusal_kind": self.refusal_kind, "passes": self.passes,
+                "outcomes": {k: vars(v) | {"verified": repr(v.verified) if v.verified is not None else None}
+                             for k, v in self.outcomes.items()},
+                "promoted": self.promoted, "interrupted": self.interrupted, "foreign_in_progress": self.foreign,
+                "held": self.held, "waiting": self.waiting, "exit_code": self.exit_code}
+
+
+@dataclass
+class VerifyContext:
+    """What a verifier hook (DarkFactory#5) receives after a subagent reports In Review."""
+    key: str
+    repo: str
+    number: int
+    attempt: int
+    base_sha: str
+    default_branch: str
+    result: RunResult
+    ops: Ops
+
+
+Verifier = Callable[[VerifyContext], object]
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def effective_snapshot(snap: Snapshot, accept_in_review: bool) -> Snapshot:
+    """The snapshot as the scheduler reads it: an In Review issue is work already on the default branch, so it
+    satisfies its dependants without waiting for the maintainer to set Done."""
+    if not accept_in_review:
+        return snap
+    items = [replace(i, status=DONE) if i.status == IN_REVIEW else i for i in snap.items]
+    return Snapshot(snap.owner, snap.project, items, snap.fetched_at, snap.complete)
+
+
+# ------------------------------------------------------------------------------------------ orchestrator
+
+class Orchestrator:
+    def __init__(self, project: int, owner: str, ops: Ops, snapshot_fn: SnapshotFn, executor: Executor, plan: Plan,
+                 *, git: GitFn = run_git, max_parallel: int = 4, max_slices: int | None = None,
+                 resume_interrupted: bool = False, accept_in_review: bool = True, profile: str = "dark-factory",
+                 verifier: Verifier | None = None, on_event: EventFn | None = None, dry_run: bool = False,
+                 log: Callable[[str], None] = lambda s: print(s, flush=True), show_briefs: bool = False):
+        if max_parallel < 1:
+            raise ValueError("max_parallel must be at least 1")
+        self.project, self.owner, self.ops, self.snapshot_fn, self.executor, self.plan = project, owner, ops, snapshot_fn, executor, plan
+        self.git, self.max_parallel, self.max_slices = git, max_parallel, max_slices
+        self.resume_interrupted, self.accept_in_review, self.profile = resume_interrupted, accept_in_review, profile
+        self.verifier, self.on_event, self.dry_run, self.log, self.show_briefs = verifier, on_event, dry_run, log, show_briefs
+        self.report = RunReport()
+        self._clone_root = plan.clone_root or str(Path(tempfile.gettempdir()) / "darkfactory-clones")
+        self._pass = 0
+        self._event_warned = False
+        self._last_statuses: dict[str, str | None] = {}
+
+    # -- events and logging
+    def _event(self, event: str, **fields) -> None:
+        if not self.on_event:
+            return
+        try:
+            self.on_event({"event": event, "ts": _now(), "project": self.project, "pass": self._pass, **fields})
+        except Exception as exc:   # a broken ledger must not take the run down, but it must not be silent either
+            if not self._event_warned:
+                self._event_warned = True
+                self.log(f"warning: on_event callback failed ({exc!r}); further failures are not reported")
+
+    # -- reading the board
+    def _fetch(self) -> Snapshot:
+        try:
+            snap = self.snapshot_fn()
+        except Refused:
+            raise
+        except Exception as exc:
+            raise Refused("unreadable", f"the board could not be read: {exc}") from exc
+        if not snap.complete:
+            raise Refused("incomplete", "the snapshot is incomplete (a page, item or blocker could not be read)")
+        return snap
+
+    def _validated(self) -> Snapshot:
+        try:
+            snap = self.snapshot_fn()
+        except Exception as exc:
+            raise Refused("unreadable", f"the board could not be read: {exc}") from exc
+        try:
+            findings = ensure_valid(snap, self.profile)
+        except BoardInvalid as exc:
+            kind = "incomplete" if any(f.rule == "snapshot-incomplete" for f in exc.errors) else "invalid"
+            self._event("refused", kind=kind, errors=[str(f) for f in exc.errors])
+            raise Refused(kind, str(exc)) from exc
+        self._event("validated", warnings=[str(f) for f in findings], items=len(snap.items))
+        return snap
+
+    def _queue(self, snap: Snapshot):
+        try:
+            return build_queue(effective_snapshot(snap, self.accept_in_review))
+        except QueueError as exc:
+            raise Refused("invalid", f"the queue cannot be resolved: {exc}") from exc
+
+    def _comments(self, item: Item) -> list[str]:
+        return self.ops.comments(item.repo, item.number)
+
+    # -- promotion
+    def _promote(self, snap: Snapshot, queue) -> list[str]:
+        """Blocked issues that were waiting on prerequisites, never dispatched, and now have none left: set Ready."""
+        promoted: list[str] = []
+        items = snap.by_key()
+        held = {h["key"] for h in queue.externally_blocked}
+        for e in queue.slices[0] if queue.slices else []:
+            it = items[e.key]
+            if it.status != BLOCKED or not it.blocked_by or e.blocked_by or e.key in held:
+                continue
+            if history(self._comments(it), it.key).markers:
+                continue   # stopped by a run (protected action, failure): the maintainer returns it to Ready
+            self._event("promote", issue=it.key, blockers=it.blocked_by, dry_run=self.dry_run)
+            if not self.dry_run:
+                self.ops.comment(it.repo, it.number, "<!-- dark-factory:promote -->\nPrerequisites are satisfied "
+                                 f"({', '.join(it.blocked_by)}). Status set to Ready by the orchestrator.")
+                self.ops.set_status(it.repo, it.number, READY)
+            it.status = READY
+            promoted.append(it.key)
+            self.log(f"  promoted {it.key} Blocked -> Ready")
+        self.report.promoted += promoted
+        return promoted
+
+    # -- candidates
+    def _brief_problems(self, it: Item, comments: list[str]) -> tuple[list[str], dict]:
+        """Required brief fields the plan and the issue cannot supply. Returns (problems, resolved fields)."""
+        p, key, repo = self.plan, it.key, it.repo
+        problems: list[str] = []
+        f: dict = {}
+        f["allowed_paths"] = list(p.get(key, repo, "allowed_paths", []) or [])
+        if not f["allowed_paths"]:
+            problems.append("allowed paths are not declared in the plan")
+        f["read_only_paths"] = list(p.get(key, repo, "read_only_paths", []) or [])
+        scenario = p.get(key, repo, "scenario")
+        if not scenario:
+            found = [m.group(1).strip() for t in comments for m in SCENARIO_RE.finditer(t)]
+            scenario = found[-1] if found else None
+        if not scenario:
+            problems.append("no scenario: the issue has neither a `Scenario: factory/scenarios/...` comment nor a skip comment")
+        f["scenario"] = scenario
+        if scenario and scenario.lower().startswith("factory/scenarios/") and "factory/scenarios/**" not in f["read_only_paths"]:
+            f["read_only_paths"].append("factory/scenarios/**")
+        mode = p.get(key, repo, "push_mode")
+        checked = p.get(key, repo, "push_checked", "")
+        if mode not in PUSH_MODES:
+            problems.append(f"push mode is not one of {', '.join(PUSH_MODES)} (plan repos.{repo}.push_mode)")
+        elif mode in ("Read-only (archived)", "Unverified"):
+            problems.append(f"push mode is {mode}: no push is possible until the operator re-checks the repository")
+        elif mode == "PR required (operator bypass)" and not p.get(key, repo, "push_authorisation"):
+            problems.append("push mode needs the maintainer's authorisation for this issue (plan push_authorisation)")
+        if mode and not checked:
+            problems.append("the push mode has no check date (plan push_checked)")
+        f.update(push_mode=mode, push_checked=checked, push_authorisation=p.get(key, repo, "push_authorisation"),
+                 agents_md=p.get(key, repo, "agents_md"), skills=p.get(key, repo, "skills"))
+        if not f["agents_md"]:
+            problems.append("AGENTS.md path is not declared (use `none` when the repository has none)")
+        if not f["skills"]:
+            problems.append("selected skills are not declared (use `none`)")
+        return problems, f
+
+    def _consider(self, it: Item, status: str) -> tuple[Candidate | None, list[str], History]:
+        comments = self._comments(it)
+        hist = history(comments, it.key)
+        problems, f = self._brief_problems(it, comments)
+        if problems:
+            return None, problems, hist
+        resume = status == IN_PROGRESS
+        c = Candidate(it, hist.attempt + 1, hist, f["allowed_paths"], f["read_only_paths"], resume=resume)
+        c.resolved = f
+        return c, [], hist
+
+    def _busy(self, snap: Snapshot, exclude: set[str]) -> dict[str, list[tuple[str, list[str]]]]:
+        """In Progress issues per repository that are not being started by this pass."""
+        busy: dict[str, list[tuple[str, list[str]]]] = {}
+        for it in snap.items:
+            if it.status == IN_PROGRESS and it.state == "OPEN" and not it.archived and it.key not in exclude:
+                paths = list(self.plan.get(it.key, it.repo, "allowed_paths", []) or [])
+                busy.setdefault(it.repo, []).append((it.key, paths))
+        return busy
+
+    def _select(self, cands: list[Candidate], busy) -> tuple[list[Candidate], dict[str, list[str]]]:
+        chosen: list[Candidate] = []
+        deferred: dict[str, list[str]] = {}
+        for c in cands:
+            if len(chosen) >= self.max_parallel:
+                deferred[c.key] = [f"parallel limit {self.max_parallel} reached"]
+                continue
+            same = [(o.key, o.allowed_paths) for o in chosen if o.item.repo == c.item.repo] + busy.get(c.item.repo, [])
+            clash = [k for k, paths in same if not disjoint(c.allowed_paths, paths)]
+            if clash:
+                deferred[c.key] = [f"same repository as {', '.join(clash)}, and the allowed paths are not declared disjoint"]
+                continue
+            chosen.append(c)
+        return chosen, deferred
+
+    # -- one pass
+    def _plan_pass(self, snap: Snapshot, queue) -> tuple[list[Candidate], dict]:
+        entries = queue.slices[0] if queue.slices else []
+        items = snap.by_key()
+        cands: list[Candidate] = []
+        held: dict[str, list[str]] = {}
+        for e in entries:
+            it = items[e.key]
+            if e.blocked_by:
+                continue
+            if it.status == IN_PROGRESS:
+                hist = history(self._comments(it), it.key)
+                if hist.interrupted:
+                    if not self.resume_interrupted:
+                        if it.key not in self.report.interrupted:
+                            self.report.interrupted.append(it.key)
+                            self.log(f"  {it.key} is In Progress with run attempt {hist.attempt} started and never finished: "
+                                     "interrupted, not started again (use --resume-interrupted)")
+                            self._event("interrupted", issue=it.key, attempt=hist.attempt)
+                        continue
+                    c, problems, _ = self._consider(it, IN_PROGRESS)
+                    if c is None:
+                        held[it.key] = problems
+                    else:
+                        cands.append(c)
+                elif it.key not in self.report.foreign:
+                    self.report.foreign.append(it.key)
+                    self.log(f"  {it.key} is In Progress without a run of this orchestrator: left alone")
+                    self._event("foreign_in_progress", issue=it.key)
+            elif it.status == READY:
+                c, problems, _ = self._consider(it, READY)
+                if c is None:
+                    held[it.key] = problems
+                else:
+                    cands.append(c)
+        return cands, held
+
+    def _prepare(self, chosen: list[Candidate]) -> list[Candidate]:
+        """Resolve the base revision (a read-only ``git ls-remote``) and render each brief."""
+        ready: list[Candidate] = []
+        for c in chosen:
+            it, f = c.item, c.resolved
+            c.clone_url = self.plan.get(c.key, it.repo, "clone_url") or f"https://github.com/{it.repo}.git"
+            try:
+                c.default_branch, c.base_sha = resolve_base(self.git, c.clone_url)
+            except Exception as exc:
+                self.report.held[c.key] = [f"cannot resolve the base revision: {exc}"]
+                self.log(f"  {c.key} held: {exc}")
+                self._event("held", issue=c.key, reasons=self.report.held[c.key])
+                continue
+            c.workdir = str(Path(self._clone_root) / f"{it.repo.replace('/', '-')}-{it.number}-a{c.attempt}")
+            ready.append(c)
+        for c in ready:
+            it, f = c.item, c.resolved
+            concurrent = [(o.key, o.allowed_paths) for o in ready if o is not c and o.item.repo == it.repo]
+            blockers = ", ".join(f"{b} ({self._blocker_status(b)})" for b in it.blocked_by) or "none"
+            context = (f"Orchestrated run, attempt {c.attempt}, on project {self.project}. Prerequisites: {blockers}. "
+                       f"{self.plan.get(c.key, it.repo, 'context', '')}").strip()
+            if c.resume:
+                context += (f" An earlier attempt ({c.hist.attempt}) was interrupted before it reported an end. Before doing "
+                            "anything, read the issue comments and `git log origin/" + c.default_branch + "`, and do not repeat "
+                            "work that is already pushed.")
+            c.brief = render_brief(
+                owner=self.owner, project=self.project, c=c, plan=self.plan, push_mode=f["push_mode"],
+                push_checked=f["push_checked"], push_authorisation=f["push_authorisation"], agents_md=f["agents_md"],
+                skills=f["skills"], scenario=f["scenario"], context=context, concurrent=concurrent,
+                clone_root_note="The orchestrator removes the clone after your run when it is clean and fully pushed, and keeps it otherwise; do not delete it yourself.")
+        return ready
+
+    def _blocker_status(self, key: str) -> str:
+        return self._last_statuses.get(key) or "closed or off-board"
+
+    def _start(self, c: Candidate) -> None:
+        """Record the run on the board: marker first, then In Progress (a crash between the two leaves a Ready issue
+        with a started marker, which is safe to dispatch again as the next attempt)."""
+        it = c.item
+        self.ops.comment(it.repo, it.number, f"{format_marker(c.key, c.attempt, 'started')}\n"
+                         f"Dark Factory orchestrator started attempt {c.attempt} at {_now()} "
+                         f"from base `{c.base_sha}` on `{c.default_branch}`.")
+        self.ops.set_status(it.repo, it.number, IN_PROGRESS)
+        self._event("dispatch", issue=c.key, attempt=c.attempt, base_sha=c.base_sha, branch=c.default_branch,
+                    resume=c.resume, allowed_paths=c.allowed_paths)
+        self.log(f"  start {c.key} attempt {c.attempt}")
+
+    def _execute(self, c: Candidate) -> RunResult:
+        it = c.item
+        req = RunRequest(key=c.key, repo=it.repo, number=it.number, title=it.title, attempt=c.attempt, brief=c.brief,
+                         workdir=c.workdir, clone_url=c.clone_url, default_branch=c.default_branch,
+                         base_sha=c.base_sha, project=self.project, owner=self.owner, allowed_paths=c.allowed_paths,
+                         read_only_paths=c.read_only_paths)
+        t0 = time.monotonic()
+        try:
+            return self.executor.run(req)
+        except Exception as exc:   # an executor bug or environment failure, not a subagent outcome
+            return RunResult(ok=False, error=f"executor error: {exc!r}", elapsed_s=time.monotonic() - t0)
+
+    def _blocked_comment(self, c: Candidate, reason: str, result: RunResult) -> str:
+        kept = f" The clone was kept at {result.clone_kept}." if result.clone_kept else ""
+        tail = f"\n\nLast output:\n```\n{result.output[-1500:]}\n```" if result.output else ""
+        return (f"## Blocked on #{c.item.number}\n\n"
+                f"**Attempted:** the orchestrator dispatched a subagent (attempt {c.attempt}, base `{c.base_sha}`).\n"
+                f"**Stopped by:** {reason}.{tail}\n"
+                f"**Needed:** the maintainer inspects the issue and the repository, then returns the issue to Ready "
+                f"(a new attempt is recorded) or resolves it. Dependent issues are not dispatched.\n\n"
+                f"State of the work: not known to the orchestrator, which does not read commits.{kept}\n"
+                f"Status set: Blocked (by the orchestrator, because the subagent did not report an outcome).")
+
+    def _finish(self, c: Candidate, result: RunResult) -> IssueOutcome:
+        it = c.item
+        self._event("executor_finished", issue=c.key, attempt=c.attempt, ok=result.ok, exit_code=result.exit_code,
+                    timed_out=result.timed_out, error=result.error, elapsed_s=round(result.elapsed_s, 2),
+                    details=result.details, clone_kept=result.clone_kept, output_tail=result.output[-500:])
+        snap = self._fetch()
+        self._remember(snap)
+        status = snap.by_key()[c.key].status
+        verified = None
+        if status == IN_REVIEW and self.verifier:
+            try:
+                verified = self.verifier(VerifyContext(c.key, it.repo, it.number, c.attempt, c.base_sha,
+                                                       c.default_branch, result, self.ops))
+                self._event("verified", issue=c.key, result=repr(verified))
+            except Exception as exc:
+                reason = f"the verifier raised {exc!r}"
+                self.ops.comment(it.repo, it.number, self._blocked_comment(c, reason, result))
+                self.ops.set_status(it.repo, it.number, BLOCKED)
+                self._event("verify_error", issue=c.key, error=repr(exc))
+                status = BLOCKED
+                outcome = IssueOutcome(c.key, c.attempt, "blocked", reason, result.elapsed_s)
+                return self._record(c, outcome)
+            snap = self._fetch()
+            self._remember(snap)
+            status = snap.by_key()[c.key].status   # a verifier may move the status
+        if status in (IN_REVIEW, DONE):
+            detail = "" if result.ok else f"status {status} although the run exited {result.exit_code}"
+            outcome = IssueOutcome(c.key, c.attempt, "review" if status == IN_REVIEW else "done", detail,
+                                   result.elapsed_s, verified)
+        elif status == BLOCKED:
+            outcome = IssueOutcome(c.key, c.attempt, "blocked", "the subagent stopped at Blocked", result.elapsed_s)
+        else:
+            if result.error:
+                reason = result.error
+            elif result.timed_out:
+                reason = f"the run timed out after {result.elapsed_s:.0f}s"
+            elif not result.ok:
+                reason = f"the run exited with code {result.exit_code}"
+            else:
+                reason = f"the run exited 0 but left the status at {status}"
+            self.ops.comment(it.repo, it.number, self._blocked_comment(c, reason, result))
+            self.ops.set_status(it.repo, it.number, BLOCKED)
+            outcome = IssueOutcome(c.key, c.attempt, "failed", reason, result.elapsed_s)
+        return self._record(c, outcome)
+
+    def _record(self, c: Candidate, o: IssueOutcome) -> IssueOutcome:
+        marker_outcome = {"review": "review", "done": "review", "blocked": "blocked", "failed": "failed"}[o.outcome]
+        self.ops.comment(c.item.repo, c.item.number, f"{format_marker(c.key, c.attempt, 'finished', marker_outcome)}\n"
+                         f"Dark Factory orchestrator: attempt {c.attempt} finished with outcome {marker_outcome}.")
+        self.report.outcomes[c.key] = o
+        self._event("issue_finished", issue=c.key, attempt=c.attempt, outcome=o.outcome, detail=o.detail,
+                    elapsed_s=round(o.elapsed_s, 2))
+        self.log(f"  {c.key} attempt {c.attempt}: {o.outcome}" + (f" ({o.detail})" if o.detail else ""))
+        return o
+
+    def _remember(self, snap: Snapshot) -> None:
+        self._last_statuses = {i.key: i.status for i in snap.items}
+
+    def run_pass(self) -> bool:
+        """One slice. Returns True when at least one subagent was dispatched."""
+        self._pass += 1
+        snap = self._validated()
+        self._remember(snap)
+        queue = self._queue(snap)
+        self.log(f"pass {self._pass}: {sum(len(s) for s in queue.slices)} unfinished issue(s) in {len(queue.slices)} slice(s)")
+        self._event("pass_start", unfinished=sum(len(s) for s in queue.slices), slices=len(queue.slices))
+        self._promote(snap, queue)
+        cands, held = self._plan_pass(snap, queue)
+        busy = self._busy(snap, {c.key for c in cands})
+        chosen, deferred = self._select(cands, busy)
+        for k, why in held.items():
+            self.report.held[k] = why
+            self.log(f"  {k} held: " + "; ".join(why))
+            self._event("held", issue=k, reasons=why)
+        for k, why in deferred.items():
+            self._event("deferred", issue=k, reasons=why)
+            self.log(f"  {k} deferred to a later pass: " + "; ".join(why))
+        chosen = self._prepare(chosen)
+        if self.show_briefs:
+            for c in chosen:
+                self.log(f"--- brief for {c.key} ---\n{c.brief}")
+        if self.dry_run:
+            for c in chosen:
+                self.log(f"  would start {c.key} attempt {c.attempt} in {c.workdir}")
+            return False
+        if not chosen:
+            return False
+        for c in chosen:
+            self._start(c)
+        deferred_refusal: Refused | None = None
+        with ThreadPoolExecutor(max_workers=len(chosen)) as pool:
+            futs = {pool.submit(self._execute, c): c for c in chosen}
+            pending = set(futs)
+            try:
+                while pending:
+                    done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    for f in done:
+                        result = f.result()
+                        try:
+                            self._finish(futs[f], result)
+                            # an issue just ended: refetch and revalidate, promote what it released
+                            snap = self._validated()
+                            self._remember(snap)
+                            self._promote(snap, self._queue(snap))
+                        except Refused as exc:
+                            # The board turned invalid or unreadable. Runs already in flight are allowed to finish
+                            # (killing a subagent mid-push is worse); nothing new starts and the run is refused.
+                            deferred_refusal = deferred_refusal or exc
+            except BaseException:
+                abort = getattr(self.executor, "abort", None)
+                if abort:
+                    abort()
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
+        if deferred_refusal:
+            raise deferred_refusal
+        self._event("pass_end", dispatched=[c.key for c in chosen])
+        return True
+
+    def run(self) -> RunReport:
+        self._event("run_start", dry_run=self.dry_run, resume_interrupted=self.resume_interrupted,
+                    max_parallel=self.max_parallel, max_slices=self.max_slices)
+        try:
+            problems = self.executor.preflight()
+            if problems:
+                raise Refused("preflight", "; ".join(problems))
+            n = 0
+            while self.max_slices is None or n < self.max_slices:
+                dispatched = self.run_pass()
+                if not dispatched:
+                    break
+                n += 1
+                self.report.passes = n
+            self._summarise()
+        except Refused as exc:
+            self.report.refused, self.report.refusal_kind = str(exc), exc.kind
+            self._event("refused", kind=exc.kind, message=str(exc))
+            self.log(f"refused ({exc.kind}): {exc}")
+        self._event("run_end", report=self.report.to_dict())
+        return self.report
+
+    def _summarise(self) -> None:
+        """Why unfinished issues were not dispatched, from a last read of the board."""
+        try:
+            snap = self._fetch()
+            queue = self._queue(snap)
+        except Refused:
+            return
+        items = snap.by_key()
+        for e in queue.entries:
+            if e.key in self.report.outcomes and self.report.outcomes[e.key].outcome in ("review", "done"):
+                continue
+            if e.key in self.report.interrupted or e.key in self.report.foreign or e.key in self.report.held:
+                continue
+            it = items[e.key]
+            if e.blocked_by:
+                self.report.waiting[e.key] = "waiting for " + ", ".join(f"{b} ({items[b].status})" for b in e.blocked_by)
+            elif it.status not in (READY,):
+                self.report.waiting[e.key] = f"status {it.status}"
+            else:
+                self.report.waiting[e.key] = "Ready, not dispatched (slice limit, parallel limit or repository in use)"
+        for h in queue.externally_blocked:
+            self.report.waiting[h["key"]] = "; ".join(h["reasons"])
+
+
+# ------------------------------------------------------------------------------------------------ CLI
+
+def format_report(r: RunReport) -> str:
+    lines = []
+    if r.refused:
+        lines.append(f"REFUSED ({r.refusal_kind}): {r.refused}")
+    lines.append(f"passes: {r.passes}; dispatched: {len(r.outcomes)}; promoted: {len(r.promoted)}")
+    for k, o in r.outcomes.items():
+        lines.append(f"  {o.outcome:8} {k} attempt {o.attempt}" + (f"  {o.detail}" if o.detail else ""))
+    for k in r.interrupted:
+        lines.append(f"  interrupted {k}: In Progress with an unfinished run; not started again")
+    for k in r.foreign:
+        lines.append(f"  in progress {k}: no run marker, left alone")
+    for k, why in r.held.items():
+        lines.append(f"  held {k}: " + "; ".join(why))
+    for k, why in r.waiting.items():
+        lines.append(f"  not dispatched {k}: {why}")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None, *, ops: Ops | None = None, snapshot_fn: SnapshotFn | None = None,
+         executor: Executor | None = None, verifier: Verifier | None = None, on_event: EventFn | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m darkfactory.orchestrate",
+                                 description="Run subagents over the ready queue of a Projects v2 board.")
+    ap.add_argument("project", type=int)
+    ap.add_argument("--owner", default="GuicedEE")
+    ap.add_argument("--plan", metavar="FILE", help="operator plan JSON: allowed paths, push modes, scenarios (see docs/orchestrate.md)")
+    ap.add_argument("--max-parallel", type=int, default=4, help="most subagents at once (default 4)")
+    ap.add_argument("--max-slices", type=int, default=None, help="work at most this many slices (passes); default: until nothing is dispatchable")
+    ap.add_argument("--resume-interrupted", action="store_true", help="start again an In Progress issue whose run never ended, as attempt k+1")
+    ap.add_argument("--strict-done", action="store_true", help="dependants wait for Done, not just In Review (a single run then stops after one slice)")
+    ap.add_argument("--dry-run", action="store_true", help="validate and show what would be dispatched; write nothing, start nothing")
+    ap.add_argument("--show-briefs", action="store_true", help="print each brief that would be or is sent")
+    ap.add_argument("--profile", default="dark-factory", choices=["dark-factory", "generic"])
+    ap.add_argument("--json", action="store_true", help="print the final report as JSON")
+    ap.add_argument("--events", metavar="FILE", help="append every event as a JSON line (a stand-in ledger)")
+    ap.add_argument("--snapshot", metavar="FILE", help="rehearse on a recorded snapshot with an in-memory board and --executor fake; nothing is written to GitHub")
+    ap.add_argument("--executor", choices=["claude", "command", "fake"], default="claude")
+    ap.add_argument("--claude", metavar="CMD", help="claude executable (default: DARKFACTORY_CLAUDE or PATH)")
+    ap.add_argument("--model", help="claude model alias or name")
+    ap.add_argument("--max-budget-usd", type=float, default=5.0, help="claude spend cap per issue (default 5)")
+    ap.add_argument("--timeout-minutes", type=float, default=90, help="per issue (default 90)")
+    ap.add_argument("--tools", default="git,gh,python", help="comma list of allow-list profiles: git, gh, python, maven (default git,gh,python)")
+    ap.add_argument("--allow-rule", action="append", default=[], metavar="RULE", help="extra explicit allow rule, e.g. 'Bash(npm test:*)'; blanket rules are refused")
+    ap.add_argument("--keep-clones", action="store_true")
+    ap.add_argument("--log-dir", metavar="DIR", help="where briefs and subagent output are logged (default: <clone root>/logs)")
+    ap.add_argument("--command", nargs=argparse.REMAINDER, help="with --executor command: the command and its arguments (must be last)")
+    args = ap.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
+
+    def out(s: str) -> None:
+        print(s, flush=True)
+
+    try:
+        plan = Plan.load(args.plan) if args.plan else Plan()
+        log_dir = args.log_dir or str(Path(plan.clone_root or Path(tempfile.gettempdir()) / "darkfactory-clones") / "logs")
+        if args.snapshot:
+            from darkfactory.executor import FakeExecutor
+            from darkfactory.ops import MemoryOps
+            if args.executor != "fake":
+                raise Refused("setup", "--snapshot rehearses on an in-memory board and needs --executor fake")
+            snap0 = Snapshot.from_json(Path(args.snapshot).read_text(encoding="utf-8"))
+            memory = MemoryOps({(i.repo, i.number): i.status for i in snap0.items if i.status})
+
+            def snapshot_fn(_s=snap0, _m=memory) -> Snapshot:
+                items = []
+                for i in _s.items:
+                    st = _m.statuses.get((i.repo, i.number), i.status)
+                    items.append(replace(i, status=st, state="CLOSED" if st == DONE else i.state))
+                return Snapshot(_s.owner, _s.project, items, _s.fetched_at, _s.complete)
+            ops = memory
+            executor = executor or FakeExecutor(memory)
+            git = lambda a: "ref: refs/heads/master\tHEAD\n" + "0" * 40 + "\tHEAD\n"   # noqa: E731  rehearsal: no network
+        else:
+            from darkfactory.board import fetch_snapshot
+            from darkfactory.ops import GhOps
+            ops = ops or GhOps(args.owner, args.project)
+            snapshot_fn = snapshot_fn or (lambda: fetch_snapshot(args.owner, args.project))
+            git = run_git
+        if executor is None:
+            from darkfactory.executor import ClaudeExecutor, CommandExecutor
+            timeout_s = args.timeout_minutes * 60
+            if args.executor == "claude":
+                executor = ClaudeExecutor(args.claude, profiles=tuple(t for t in args.tools.split(",") if t),
+                                          extra_allow=args.allow_rule, model=args.model, max_budget_usd=args.max_budget_usd,
+                                          timeout_s=timeout_s, keep_clones=args.keep_clones, log_dir=log_dir)
+            elif args.executor == "command":
+                if not args.command:
+                    raise Refused("setup", "--executor command needs --command <argv...> (last on the line)")
+                executor = CommandExecutor(args.command, timeout_s=timeout_s, keep_clones=args.keep_clones, log_dir=log_dir)
+            else:
+                raise Refused("setup", "--executor fake is only available with --snapshot")
+        events_fh = open(args.events, "a", encoding="utf-8") if args.events else None
+
+        def emit(ev: dict) -> None:
+            if events_fh:
+                events_fh.write(json.dumps(ev, default=str) + "\n")
+                events_fh.flush()
+            if on_event:
+                on_event(ev)
+
+        orch = Orchestrator(args.project, args.owner, ops, snapshot_fn, executor, plan, git=git,
+                            max_parallel=args.max_parallel, max_slices=args.max_slices,
+                            resume_interrupted=args.resume_interrupted, accept_in_review=not args.strict_done,
+                            profile=args.profile, verifier=verifier, on_event=emit, dry_run=args.dry_run,
+                            log=(lambda s: print(s, file=sys.stderr, flush=True)) if args.json else out,
+                            show_briefs=args.show_briefs)
+    except Refused as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        report = orch.run()
+    except KeyboardInterrupt:
+        print("interrupted: the board is left as it is; started runs have markers and are reported as interrupted "
+              "on the next run", file=sys.stderr)
+        return 130
+    out(json.dumps(report.to_dict(), indent=2) if args.json else format_report(report))
+    return report.exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
