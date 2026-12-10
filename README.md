@@ -12,14 +12,14 @@ The protocol and guardrails live with the rest of the suite documentation in Dev
 
 | Tool | Purpose | Issue |
 | --- | --- | --- |
-| Queue resolver | Read a Projects v2 board and print Ready issues in blocker order, grouped into parallel slices | [DevelopmentSuite#289](https://github.com/GuicedEE/DevelopmentSuite/issues/289) |
-| Board validator | Fail any issue missing labels, estimates, forecast dates or matching blockers | [DevelopmentSuite#303](https://github.com/GuicedEE/DevelopmentSuite/issues/303) |
-| Orchestrator | Work the next parallel slice with one subagent per issue | [DevelopmentSuite#291](https://github.com/GuicedEE/DevelopmentSuite/issues/291) |
-| Run ledger | Record progress, cost and human interventions for each run | [DevelopmentSuite#306](https://github.com/GuicedEE/DevelopmentSuite/issues/306) |
+| Queue resolver | Read a Projects v2 board and print Ready issues in blocker order, grouped into parallel slices | [DarkFactory#2](https://github.com/GuicedEE/DarkFactory/issues/2) |
+| Board validator | Fail any issue missing labels, estimates, forecast dates or matching blockers | [DarkFactory#3](https://github.com/GuicedEE/DarkFactory/issues/3) |
+| Orchestrator | Work the next parallel slice with one subagent per issue | [DarkFactory#4](https://github.com/GuicedEE/DarkFactory/issues/4) |
+| Run ledger | Record progress, cost and human interventions for each run | [DarkFactory#1](https://github.com/GuicedEE/DarkFactory/issues/1) |
 
 ## Status
 
-Planning. Nothing here is released. Work is tracked on the project board above, and the issues above move into this repository as they are scheduled.
+Planning. Nothing here is released. Work is tracked on the project board above, and the issues above live in this repository.
 
 ## Licence
 
