@@ -217,6 +217,42 @@ class Preflight(unittest.TestCase):
         self.assertEqual(h[0], "not-logged-in")
         self.assertIn("9.9.9-stub", h[1])                           # the CLI version is part of the report
 
+    def test_an_api_key_login_is_logged_in(self):
+        # DarkFactory#18: `codex login --with-api-key` makes `codex login status` print "API key configured - sk-proj-***abcde"
+        with mock.patch.dict(os.environ, {"STUB_LOGIN": "apikey"}):
+            self.assertIsNone(CodexExecutor(STUB).health())
+            self.assertEqual(CodexExecutor(STUB).preflight(), [])
+
+    def test_logged_out_empty_and_failing_status_are_not_logged_in(self):
+        for mode in ("out", "empty", "apikey-fail"):
+            with self.subTest(mode=mode), mock.patch.dict(os.environ, {"STUB_LOGIN": mode}):
+                self.assertEqual(CodexExecutor(STUB).health()[0], "not-logged-in")
+                self.assertTrue(CodexExecutor(STUB).preflight()[0].startswith("not-logged-in"))
+
+    def test_login_text_classification(self):
+        from darkfactory.codex_executor import _login_ok
+        self.assertTrue(_login_ok(0, "API key configured - sk-proj-***abcde"))
+        self.assertTrue(_login_ok(0, "Logged in using ChatGPT"))
+        self.assertFalse(_login_ok(0, "Not logged in"))
+        self.assertFalse(_login_ok(0, ""))
+        self.assertFalse(_login_ok(1, "API key configured - sk-proj-***abcde"))
+        self.assertFalse(_login_ok(None, "Logged in using ChatGPT"))
+
+    def test_no_key_value_is_echoed_into_a_report(self):
+        full = "sk-proj-FAKE1234567890abcdef"
+        with mock.patch.dict(os.environ, {"STUB_LOGIN": "leak"}):
+            h = CodexExecutor(STUB).health()
+            pf = CodexExecutor(STUB).preflight()
+        self.assertEqual(h[0], "not-logged-in")
+        self.assertNotIn(full, h[1] + "".join(pf))
+        self.assertNotIn("1234567890", h[1] + "".join(pf))
+        self.assertIn("sk-***", h[1])
+        # a configured key is never part of the report either: a healthy preflight reports nothing at all
+        with mock.patch.dict(os.environ, {"STUB_LOGIN": "apikey"}):
+            self.assertEqual(CodexExecutor(STUB).preflight(), [])
+        from darkfactory.codex_executor import _redact_keys
+        self.assertEqual(_redact_keys(f"key {full} and sk-abc_DEF-123"), "key sk-*** and sk-***")
+
     def test_an_old_cli_without_the_flags_is_cli_missing(self):
         with mock.patch.dict(os.environ, {"STUB_HELP": "old"}):
             h = CodexExecutor(STUB).health()

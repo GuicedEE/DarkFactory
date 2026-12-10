@@ -45,6 +45,22 @@ _EFFORT_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 # the messages the CLI is expected to print and have not been seen by this project.
 _MODEL_REFUSED = re.compile(r"model_not_in_accessible_catalog|model_not_found|is not supported when using codex with a chatgpt"
                             r"|does not exist or you do not have access", re.I)
+# `codex login status` prints "Logged in using ChatGPT" for a ChatGPT login and "API key configured - sk-proj-***abcde" for
+# one made with `codex login --with-api-key` (DarkFactory#18). The CLI masks the key; anything key-shaped is masked again
+# before any status text is reported, so no key value reaches an event, a log or a comment.
+_LOGGED_IN = re.compile(r"\blogged in\b|\bAPI key configured\b", re.I)
+_LOGGED_OUT = re.compile(r"\bnot logged in\b", re.I)
+_KEY_LIKE = re.compile(r"\bsk-[A-Za-z0-9_\-]+")
+
+
+def _login_ok(code: int | None, text: str) -> bool:
+    return code == 0 and bool(_LOGGED_IN.search(text)) and not _LOGGED_OUT.search(text)
+
+
+def _redact_keys(text: str) -> str:
+    return _KEY_LIKE.sub("sk-***", text)
+
+
 _NOT_LOGGED_IN = re.compile(r"not logged in|please (?:log ?in|run `?codex login)|run `?codex login`? to", re.I)
 _QUOTA = re.compile(r"usage limit|rate limit|quota (?:exceeded|exhausted)|insufficient_quota", re.I)
 
@@ -192,8 +208,8 @@ class CodexExecutor:
         if code != 0 or missing:
             return "cli-missing", f"{version}: `codex exec --help` lacks {', '.join(missing) or 'a successful exit'}"
         code, text = _run_quick([*base, "login", "status"])
-        if code != 0 or "logged in" not in text.lower() or "not logged in" in text.lower():
-            return "not-logged-in", f"{version}: `codex login status` says: {tail(text.strip(), 200)}"
+        if not _login_ok(code, text):
+            return "not-logged-in", f"{version}: `codex login status` says: {tail(_redact_keys(text.strip()), 200)}"
         return None
 
     def preflight(self) -> list[str]:
@@ -248,7 +264,7 @@ class CodexExecutor:
             if _MODEL_REFUSED.search(text):
                 details["unavailable"] = {"reason": "model-not-accessible", "detail": tail(_first_line(text, _MODEL_REFUSED), 300)}
             elif _NOT_LOGGED_IN.search(text):
-                details["unavailable"] = {"reason": "not-logged-in", "detail": tail(_first_line(text, _NOT_LOGGED_IN), 300)}
+                details["unavailable"] = {"reason": "not-logged-in", "detail": tail(_redact_keys(_first_line(text, _NOT_LOGGED_IN)), 300)}
             elif _QUOTA.search(text):
                 # a limit can be hit after tools have run, so the run stays an ordinary failed one; a router still
                 # stops offering this provider for the rest of the run

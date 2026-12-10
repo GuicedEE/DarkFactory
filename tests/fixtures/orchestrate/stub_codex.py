@@ -27,8 +27,20 @@ def main() -> int:
         print("codex-cli 9.9.9-stub")
         return 0
     if args[:2] == ["login", "status"]:
-        if os.environ.get("STUB_LOGIN") == "out":
+        mode = os.environ.get("STUB_LOGIN")
+        if mode == "out":
             print("Not logged in", file=sys.stderr)
+            return 1
+        if mode == "apikey":        # `codex login --with-api-key`: the CLI masks the key itself
+            print("API key configured - sk-proj-***abcde", file=sys.stderr)
+            return 0
+        if mode == "apikey-fail":
+            print("API key configured - sk-proj-***abcde", file=sys.stderr)
+            return 1
+        if mode == "empty":
+            return 0
+        if mode == "leak":          # a made-up unmasked value, to prove the report masks it
+            print("Not logged in: sk-proj-FAKE1234567890abcdef was rejected", file=sys.stderr)
             return 1
         print("Logged in using ChatGPT", file=sys.stderr)
         return 0
