@@ -40,11 +40,11 @@ jobs:
     if: github.event_name != 'issues' || contains(github.event.issue.labels.*.name, 'dark-factory')
     # The reusable workflow holds the single concurrency group for the board. Do not add a `concurrency:` here: a caller
     # and a called workflow that share a group name deadlock.
-    uses: GuicedEE/DarkFactory/.github/workflows/drive-board.yml@20682c7e896bbd94cf7bc52dfac703d83c299bc5
+    uses: GuicedEE/DarkFactory/.github/workflows/drive-board.yml@6591bb0f91681e19ce03760e144f6d0c197d6241
     with:
       board: 13
       board-owner: GuicedEE
-      darkfactory-ref: 20682c7e896bbd94cf7bc52dfac703d83c299bc5
+      darkfactory-ref: 6591bb0f91681e19ce03760e144f6d0c197d6241
       routing-policy: factory/routing.json
       plan: factory/plan.json
       # A scheduled run and an issue event are real runs; only a manual dispatch can be a dry run.
