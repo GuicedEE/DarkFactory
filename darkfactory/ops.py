@@ -24,6 +24,10 @@ class Ops(Protocol):
     def comment(self, repo: str, number: int, body: str) -> None: ...
     def comments(self, repo: str, number: int) -> list[str]: ...
     def issue_body(self, repo: str, number: int) -> str: ...
+    # DarkFactory#15 (darkfactory/drive.py): the pause switch and the one-comment-per-run status comment.
+    def issue_labels(self, repo: str, number: int) -> list[str]: ...
+    def repo_variable(self, repo: str, name: str) -> str | None: ...
+    def upsert_comment(self, repo: str, number: int, marker: str, body: str) -> str: ...
 
 
 def run_gh(args: list[str]) -> str:
@@ -76,6 +80,35 @@ class GhOps:
     def issue_body(self, repo: str, number: int) -> str:
         return self.gh(["issue", "view", str(number), "--repo", repo, "--json", "body", "--jq", ".body"])
 
+    def issue_labels(self, repo: str, number: int) -> list[str]:
+        out = self.gh(["issue", "view", str(number), "--repo", repo, "--json", "labels", "--jq", ".labels[].name"])
+        return [line.strip() for line in out.splitlines() if line.strip()]
+
+    def repo_variable(self, repo: str, name: str) -> str | None:
+        """The value of a repository Actions variable, None when it is not set (404). Another failure, such as a missing
+        permission, raises :class:`OpsError`: the caller decides what an unreadable variable means."""
+        try:
+            return self.gh(["api", f"repos/{repo}/actions/variables/{name}", "--jq", ".value"]).strip()
+        except OpsError as exc:
+            if "404" in str(exc) or "Not Found" in str(exc):
+                return None
+            raise
+
+    def upsert_comment(self, repo: str, number: int, marker: str, body: str) -> str:
+        """Post ``body`` as a comment whose first line is ``marker``, or replace the earlier comment that starts with it.
+        Returns ``created`` or ``updated``. The comment is edited, never duplicated, so a re-run of the same run id is idempotent."""
+        if not body.startswith(marker):
+            raise OpsError("the comment must start with its marker")
+        listing = self.gh(["api", f"repos/{repo}/issues/{number}/comments", "--paginate",
+                           "--jq", r'.[] | "\(.id)\t" + (.body | split("\n")[0])'])
+        for line in listing.splitlines():
+            cid, _, first = line.partition("\t")
+            if cid.isdigit() and first.strip() == marker:
+                self.gh(["api", "-X", "PATCH", f"repos/{repo}/issues/comments/{cid}", "-f", f"body={body}"])
+                return "updated"
+        self.comment(repo, number, body)
+        return "created"
+
 
 class MemoryOps:
     """In-memory board for tests; records every call in ``log``."""
@@ -84,6 +117,8 @@ class MemoryOps:
         self.statuses = dict(statuses or {})
         self.bodies = dict(bodies or {})
         self._comments: dict[tuple[str, int], list[str]] = {}
+        self.labels: dict[tuple[str, int], list[str]] = {}
+        self.variables: dict[tuple[str, str], str] = {}
         self.log: list[tuple] = []
 
     def set_status(self, repo, number, status):
@@ -99,3 +134,22 @@ class MemoryOps:
 
     def issue_body(self, repo, number):
         return self.bodies.get((repo, number), "")
+
+    # -- DarkFactory#15: labels and variables are set by a test through these two dicts
+    def issue_labels(self, repo, number):
+        return list(self.labels.get((repo, number), []))
+
+    def repo_variable(self, repo, name):
+        return self.variables.get((repo, name))
+
+    def upsert_comment(self, repo, number, marker, body):
+        if not body.startswith(marker):
+            raise OpsError("the comment must start with its marker")
+        existing = self._comments.setdefault((repo, number), [])
+        for i, text in enumerate(existing):
+            if text.split("\n", 1)[0].strip() == marker:
+                existing[i] = body
+                self.log.append(("update_comment", repo, number, body))
+                return "updated"
+        self.comment(repo, number, body)
+        return "created"

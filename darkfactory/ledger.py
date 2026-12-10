@@ -35,6 +35,7 @@ KNOWN_EVENTS = frozenset({
     "foreign_in_progress", "executor_finished", "verified", "verify_error", "issue_finished", "pass_end",
     "refused", "run_end", "intervention",
     "route", "route_held",         # DarkFactory#12: the routing decision and the hold, see docs/routing.md
+    "drive_stop", "drive_end",     # DarkFactory#15: why a run ended and which generation of a chain it was, see docs/ledger.md
 })
 
 # Event names (from other modules) that each count as ONE repair attempt of the issue in their ``issue`` field.
@@ -223,6 +224,8 @@ class Segment:
     dry_run: bool = False
     refused: str | None = None
     passes: int = 0
+    generation: int | None = None          # DarkFactory#15: run_start of a driven run; None for an earlier event stream
+    stop: str | None = None                # DarkFactory#15: the drive_end stop condition (complete, waiting, paused, ...)
 
     def seconds(self) -> float | None:
         if self.first_ts is None or self.last_ts is None:
@@ -409,6 +412,8 @@ def build_ledger(raw: bytes | str, project: int | None = None) -> Ledger:
             seg.started = True
             seg.resume_interrupted = ev.get("resume_interrupted") is True
             seg.dry_run = ev.get("dry_run") is True
+            gen = ev.get("generation")
+            seg.generation = gen if isinstance(gen, int) and not isinstance(gen, bool) else None
             if run_date is None and dt:
                 run_date = dt.strftime("%Y-%m-%d")
             if seg.resume_interrupted:
@@ -529,6 +534,11 @@ def build_ledger(raw: bytes | str, project: int | None = None) -> Ledger:
             seg.refused = _str(ev, "kind") or "refused"
         elif name == "run_end":
             seg.ended = True
+        elif name == "drive_end":
+            seg.stop = _str(ev, "stop")
+            gen = ev.get("generation")
+            if seg.generation is None and isinstance(gen, int) and not isinstance(gen, bool):
+                seg.generation = gen
         elif name == "intervention":
             kind = ev.get("kind")
             reason = ev.get("reason")
@@ -723,7 +733,9 @@ def render_markdown(ledger: Ledger) -> str:
             state = "refused" if s.refused else ("ended" if s.ended else "no run_end event")
             flags = [f for f, on in (("--resume-interrupted", s.resume_interrupted), ("--dry-run", s.dry_run)) if on]
             rows.append([f"Segment {s.index}", f"{state}; {fmt_duration(s.seconds())}; passes {s.passes}"
-                         + (f"; {' '.join(flags)}" if flags else "") + (f"; refused: {s.refused}" if s.refused else "")])
+                         + (f"; {' '.join(flags)}" if flags else "") + (f"; refused: {s.refused}" if s.refused else "")
+                         + (f"; generation {s.generation}" if s.generation is not None else "")
+                         + (f"; stopped: {s.stop}" if s.stop else "")])
     L += _table(["Item", "Value"], rows) + [""]
 
     sub_s, sub_got, sub_n = ledger.subagent_seconds()

@@ -458,7 +458,8 @@ class Orchestrator:
                  repair_attempts: int = 0, checker: Callable[[VerifyContext], Verdict] | None = None,
                  repair_guard: Callable[[Target, str, str], GuardReport] | None = None,
                  scenario_author: bool = True, scenario_author_attempts: int = scen.DEFAULT_ATTEMPTS,
-                 router: "rt.Router | None" = None, runner: RunnerInfo | None = None):
+                 router: "rt.Router | None" = None, runner: RunnerInfo | None = None,
+                 gate: Callable[[], str | None] | None = None):
         if max_parallel < 1:
             raise ValueError("max_parallel must be at least 1")
         if repair_attempts < 0:
@@ -474,6 +475,11 @@ class Orchestrator:
         self._author_failed: dict[str, str] = {}     # issues whose author run failed in this process: not run again
         self.router = router                         # None: today's behaviour exactly (docs/routing.md is not in force)
         self.runner = runner                         # None: no runner fields in the marker or events (a local run)
+        # DarkFactory#15 (darkfactory/drive.py): asked before every start; a reason (paused, failure-budget, time-budget)
+        # means no new issue starts and the run ends. What is in flight finishes. None: today's behaviour exactly.
+        self.gate = gate
+        self.stop_reason: str | None = None
+        self.start_fields: dict = {}                 # extra fields of the run_start event (the drive adds the generation)
         self._author_routes: dict[str, tuple[Item, "rt.Route"]] = {}
         self.report = RunReport()
         self._clone_root = plan.clone_root or str(Path(tempfile.gettempdir()) / "darkfactory-clones")
@@ -925,6 +931,16 @@ class Orchestrator:
             out.append(c)
         return out
 
+    def _gate_reason(self) -> str | None:
+        """Why nothing new may start (the drive gate, DarkFactory#15), or None. Once a reason is given it sticks, so a run
+        that was told to pause or to stop for time does not start anything later in the same run."""
+        if self.stop_reason is None and self.gate is not None:
+            self.stop_reason = self.gate()
+            if self.stop_reason:
+                self.log(f"  no new start: {self.stop_reason}")
+                self._event("drive_stop", reason=self.stop_reason)
+        return self.stop_reason
+
     def _blocker_status(self, key: str) -> str:
         return self._last_statuses.get(key) or "closed or off-board"
 
@@ -1161,6 +1177,8 @@ class Orchestrator:
         for k, why in deferred.items():
             self._event("deferred", issue=k, reasons=why)
             self.log(f"  {k} deferred to a later pass: " + "; ".join(why))
+        if chosen and self._gate_reason():
+            return False
         chosen = self._author_phase(chosen)
         chosen = self._route_phase(self._prepare(chosen))
         if self.show_briefs:
@@ -1172,8 +1190,15 @@ class Orchestrator:
             return False
         if not chosen:
             return False
+        started: list[Candidate] = []
         for c in chosen:
+            if self._gate_reason():      # read before every start; an issue that was not started stays Ready
+                break
             self._start(c)
+            started.append(c)
+        chosen = started
+        if not chosen:
+            return False
         deferred_refusal: Refused | None = None
         with ThreadPoolExecutor(max_workers=len(chosen)) as pool:
             futs = {pool.submit(self._execute, c): c for c in chosen}
@@ -1206,7 +1231,7 @@ class Orchestrator:
 
     def run(self) -> RunReport:
         self._event("run_start", dry_run=self.dry_run, resume_interrupted=self.resume_interrupted,
-                    max_parallel=self.max_parallel, max_slices=self.max_slices)
+                    max_parallel=self.max_parallel, max_slices=self.max_slices, **self.start_fields)
         try:
             problems = self.executor.preflight()
             if problems:
@@ -1272,10 +1297,10 @@ def format_report(r: RunReport) -> str:
     return "\n".join(lines)
 
 
-def main(argv: list[str] | None = None, *, ops: Ops | None = None, snapshot_fn: SnapshotFn | None = None,
-         executor: Executor | None = None, verifier: Verifier | None = None, on_event: EventFn | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m darkfactory.orchestrate",
-                                 description="Run subagents over the ready queue of a Projects v2 board.")
+def build_parser(prog: str = "python -m darkfactory.orchestrate",
+                 description: str = "Run subagents over the ready queue of a Projects v2 board.") -> argparse.ArgumentParser:
+    """The command line. ``darkfactory.drive`` (DarkFactory#15) starts from the same parser and adds its own options."""
+    ap = argparse.ArgumentParser(prog=prog, description=description)
     ap.add_argument("project", type=int)
     ap.add_argument("--owner", default="GuicedEE")
     ap.add_argument("--plan", metavar="FILE", help="operator plan JSON: allowed paths, push modes, scenarios (see docs/orchestrate.md)")
@@ -1312,102 +1337,122 @@ def main(argv: list[str] | None = None, *, ops: Ops | None = None, snapshot_fn: 
     ap.add_argument("--keep-clones", action="store_true")
     ap.add_argument("--log-dir", metavar="DIR", help="where briefs and subagent output are logged (default: <clone root>/logs)")
     ap.add_argument("--command", nargs=argparse.REMAINDER, help="with --executor command: the command and its arguments (must be last)")
-    args = ap.parse_args(argv)
+    return ap
+
+
+def utf8_streams() -> None:
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8")
         except (AttributeError, ValueError):
             pass
 
+
+def build(args: argparse.Namespace, *, ops: Ops | None = None, snapshot_fn: SnapshotFn | None = None,
+          executor: Executor | None = None, verifier: Verifier | None = None, on_event: EventFn | None = None,
+          gate: Callable[[], str | None] | None = None) -> Orchestrator:
+    """The orchestrator that ``args`` describe. Raises :class:`Refused`, ``OSError`` or ``ValueError`` for a bad setup."""
+    def out(s: str) -> None:
+        print(s, flush=True)
+
+    plan = Plan.load(args.plan) if args.plan else Plan()
+    log_dir = args.log_dir or str(Path(plan.clone_root or Path(tempfile.gettempdir()) / "darkfactory-clones") / "logs")
+    if args.snapshot:
+        from darkfactory.ops import MemoryOps
+        if args.executor != "fake":
+            raise Refused("setup", "--snapshot rehearses on an in-memory board and needs --executor fake")
+        snap0 = Snapshot.from_json(Path(args.snapshot).read_text(encoding="utf-8"))
+        memory = MemoryOps({(i.repo, i.number): i.status for i in snap0.items if i.status})
+
+        def snapshot_fn(_s=snap0, _m=memory) -> Snapshot:
+            items = []
+            for i in _s.items:
+                st = _m.statuses.get((i.repo, i.number), i.status)
+                items.append(replace(i, status=st, state="CLOSED" if st == DONE else i.state))
+            return Snapshot(_s.owner, _s.project, items, _s.fetched_at, _s.complete)
+        ops = memory
+        tip = [0]       # the rehearsal remote's tip; a rehearsed scenario author "pushes" by advancing it
+        executor = executor or scen.rehearsal_executor(memory, lambda: tip.__setitem__(0, tip[0] + 1))
+        git = lambda a: "ref: refs/heads/master\tHEAD\n" + f"{tip[0]:040x}" + "\tHEAD\n"   # noqa: E731  rehearsal: no network
+    else:
+        from darkfactory.board import fetch_snapshot
+        from darkfactory.ops import GhOps
+        ops = ops or GhOps(args.owner, args.project)
+        snapshot_fn = snapshot_fn or (lambda: fetch_snapshot(args.owner, args.project))
+        git = run_git
+    router = None
+    if args.routing:
+        if args.model:
+            raise Refused("setup", "--model conflicts with --routing: name the model in the policy")
+        if args.executor == "command":
+            raise Refused("setup", "--routing needs the claude executor (the default) or a --snapshot rehearsal")
+        try:
+            policy = rt.load_policy(args.routing)
+        except rt.PolicyError as exc:
+            raise Refused("setup", str(exc)) from exc     # fail closed: a malformed policy never reaches a board
+        for w in policy.warnings:
+            print(f"warning: routing policy: {w}", file=sys.stderr)
+        if args.snapshot or executor is not None:
+            router = rt.Router(policy)              # a rehearsal or an injected executor has no CLIs to probe
+        else:
+            routed = rt.RoutedExecutor(policy, claude_cmd=args.claude, codex_cmd=args.codex, extra_allow=args.allow_rule,
+                                       keep_clones=args.keep_clones, log_dir=log_dir)
+            executor = routed
+            router = rt.Router(policy, rt.Availability(routed.health))
+    if executor is None:
+        from darkfactory.executor import ClaudeExecutor, CommandExecutor
+        timeout_s = args.timeout_minutes * 60
+        if args.executor == "claude":
+            executor = ClaudeExecutor(args.claude, profiles=tuple(t for t in args.tools.split(",") if t),
+                                      extra_allow=args.allow_rule, model=args.model, max_budget_usd=args.max_budget_usd,
+                                      timeout_s=timeout_s, keep_clones=args.keep_clones, log_dir=log_dir)
+        elif args.executor == "command":
+            if not args.command:
+                raise Refused("setup", "--executor command needs --command <argv...> (last on the line)")
+            executor = CommandExecutor(args.command, timeout_s=timeout_s, keep_clones=args.keep_clones, log_dir=log_dir)
+        else:
+            raise Refused("setup", "--executor fake is only available with --snapshot")
+    events_fh = open(args.events, "a", encoding="utf-8") if args.events else None
+
+    def emit(ev: dict) -> None:
+        if events_fh:
+            events_fh.write(json.dumps(ev, default=str) + "\n")
+            events_fh.flush()
+        if on_event:
+            on_event(ev)
+
+    if args.verify and verifier is None:
+        verifier = make_verifier(str(Path(log_dir).parent / "verify"), git=git)
+    if args.repair_attempts < 0:
+        raise Refused("setup", "--repair-attempts must not be negative")
+    if args.scenario_author_attempts < 1:
+        raise Refused("setup", "--scenario-author-attempts must be at least 1")
+    checker = None
+    if args.check:
+        import shlex
+        checker = make_command_checker(shlex.split(args.check), str(Path(log_dir).parent / "check"),
+                                       timeout=int(args.timeout_minutes * 60))
+    orch = Orchestrator(args.project, args.owner, ops, snapshot_fn, executor, plan, git=git,
+                        repair_attempts=args.repair_attempts, checker=checker,
+                        scenario_author=not args.no_scenario_author, scenario_author_attempts=args.scenario_author_attempts,
+                        max_parallel=args.max_parallel, max_slices=args.max_slices,
+                        resume_interrupted=args.resume_interrupted, accept_in_review=not args.strict_done,
+                        profile=args.profile, verifier=verifier, on_event=emit, dry_run=args.dry_run,
+                        log=(lambda s: print(s, file=sys.stderr, flush=True)) if args.json else out,
+                        show_briefs=args.show_briefs, router=router, runner=runner_from_env(os.environ), gate=gate)
+    return orch
+
+
+def main(argv: list[str] | None = None, *, ops: Ops | None = None, snapshot_fn: SnapshotFn | None = None,
+         executor: Executor | None = None, verifier: Verifier | None = None, on_event: EventFn | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    utf8_streams()
+
     def out(s: str) -> None:
         print(s, flush=True)
 
     try:
-        plan = Plan.load(args.plan) if args.plan else Plan()
-        log_dir = args.log_dir or str(Path(plan.clone_root or Path(tempfile.gettempdir()) / "darkfactory-clones") / "logs")
-        if args.snapshot:
-            from darkfactory.ops import MemoryOps
-            if args.executor != "fake":
-                raise Refused("setup", "--snapshot rehearses on an in-memory board and needs --executor fake")
-            snap0 = Snapshot.from_json(Path(args.snapshot).read_text(encoding="utf-8"))
-            memory = MemoryOps({(i.repo, i.number): i.status for i in snap0.items if i.status})
-
-            def snapshot_fn(_s=snap0, _m=memory) -> Snapshot:
-                items = []
-                for i in _s.items:
-                    st = _m.statuses.get((i.repo, i.number), i.status)
-                    items.append(replace(i, status=st, state="CLOSED" if st == DONE else i.state))
-                return Snapshot(_s.owner, _s.project, items, _s.fetched_at, _s.complete)
-            ops = memory
-            tip = [0]       # the rehearsal remote's tip; a rehearsed scenario author "pushes" by advancing it
-            executor = executor or scen.rehearsal_executor(memory, lambda: tip.__setitem__(0, tip[0] + 1))
-            git = lambda a: "ref: refs/heads/master\tHEAD\n" + f"{tip[0]:040x}" + "\tHEAD\n"   # noqa: E731  rehearsal: no network
-        else:
-            from darkfactory.board import fetch_snapshot
-            from darkfactory.ops import GhOps
-            ops = ops or GhOps(args.owner, args.project)
-            snapshot_fn = snapshot_fn or (lambda: fetch_snapshot(args.owner, args.project))
-            git = run_git
-        router = None
-        if args.routing:
-            if args.model:
-                raise Refused("setup", "--model conflicts with --routing: name the model in the policy")
-            if args.executor == "command":
-                raise Refused("setup", "--routing needs the claude executor (the default) or a --snapshot rehearsal")
-            try:
-                policy = rt.load_policy(args.routing)
-            except rt.PolicyError as exc:
-                raise Refused("setup", str(exc)) from exc     # fail closed: a malformed policy never reaches a board
-            for w in policy.warnings:
-                print(f"warning: routing policy: {w}", file=sys.stderr)
-            if args.snapshot or executor is not None:
-                router = rt.Router(policy)              # a rehearsal or an injected executor has no CLIs to probe
-            else:
-                routed = rt.RoutedExecutor(policy, claude_cmd=args.claude, codex_cmd=args.codex, extra_allow=args.allow_rule,
-                                           keep_clones=args.keep_clones, log_dir=log_dir)
-                executor = routed
-                router = rt.Router(policy, rt.Availability(routed.health))
-        if executor is None:
-            from darkfactory.executor import ClaudeExecutor, CommandExecutor
-            timeout_s = args.timeout_minutes * 60
-            if args.executor == "claude":
-                executor = ClaudeExecutor(args.claude, profiles=tuple(t for t in args.tools.split(",") if t),
-                                          extra_allow=args.allow_rule, model=args.model, max_budget_usd=args.max_budget_usd,
-                                          timeout_s=timeout_s, keep_clones=args.keep_clones, log_dir=log_dir)
-            elif args.executor == "command":
-                if not args.command:
-                    raise Refused("setup", "--executor command needs --command <argv...> (last on the line)")
-                executor = CommandExecutor(args.command, timeout_s=timeout_s, keep_clones=args.keep_clones, log_dir=log_dir)
-            else:
-                raise Refused("setup", "--executor fake is only available with --snapshot")
-        events_fh = open(args.events, "a", encoding="utf-8") if args.events else None
-
-        def emit(ev: dict) -> None:
-            if events_fh:
-                events_fh.write(json.dumps(ev, default=str) + "\n")
-                events_fh.flush()
-            if on_event:
-                on_event(ev)
-
-        if args.verify and verifier is None:
-            verifier = make_verifier(str(Path(log_dir).parent / "verify"), git=git)
-        if args.repair_attempts < 0:
-            raise Refused("setup", "--repair-attempts must not be negative")
-        if args.scenario_author_attempts < 1:
-            raise Refused("setup", "--scenario-author-attempts must be at least 1")
-        checker = None
-        if args.check:
-            import shlex
-            checker = make_command_checker(shlex.split(args.check), str(Path(log_dir).parent / "check"),
-                                           timeout=int(args.timeout_minutes * 60))
-        orch = Orchestrator(args.project, args.owner, ops, snapshot_fn, executor, plan, git=git,
-                            repair_attempts=args.repair_attempts, checker=checker,
-                            scenario_author=not args.no_scenario_author, scenario_author_attempts=args.scenario_author_attempts,
-                            max_parallel=args.max_parallel, max_slices=args.max_slices,
-                            resume_interrupted=args.resume_interrupted, accept_in_review=not args.strict_done,
-                            profile=args.profile, verifier=verifier, on_event=emit, dry_run=args.dry_run,
-                            log=(lambda s: print(s, file=sys.stderr, flush=True)) if args.json else out,
-                            show_briefs=args.show_briefs, router=router, runner=runner_from_env(os.environ))
+        orch = build(args, ops=ops, snapshot_fn=snapshot_fn, executor=executor, verifier=verifier, on_event=on_event)
     except Refused as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
