@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,7 @@ from unittest import mock
 from darkfactory import orchestrate as orch
 from darkfactory.executor import Executor, FakeExecutor, RunResult, SimulatedCrash
 from darkfactory.ops import MemoryOps
+from darkfactory.runners import RunnerInfo
 from darkfactory.orchestrate import (Orchestrator, Plan, disjoint, format_marker, history, parse_markers,
                                      paths_overlap)
 from darkfactory.snapshot import Snapshot
@@ -656,6 +658,58 @@ class Paths(unittest.TestCase):
         self.assertFalse(disjoint([], ["b/**"]))
         self.assertFalse(disjoint(["a/**"], []))
         self.assertFalse(disjoint(["a/**", "b/x"], ["b/**"]))
+
+
+class RunnerRecording(unittest.TestCase):
+    """DarkFactory#14: the started run marker and the dispatch event say where the run executed."""
+
+    INFO = RunnerInfo("self-hosted", ("self-hosted", "linux", "x64"), "Linux", "X64")
+
+    def test_started_marker_and_dispatch_event_carry_the_runner(self):
+        h = Harness()
+        h.run(runner=self.INFO)
+        started = [m for m in parse_markers(h.comments(A), A) if m.state == "started"]
+        self.assertEqual(len(started), 1)
+        m = started[0]
+        self.assertEqual((m.runner, m.runner_labels, m.runner_os, m.runner_arch), ("self-hosted", "self-hosted,linux,x64", "Linux", "X64"))
+        text = next(c for c in h.comments(A) if "state=started" in c)
+        self.assertIn("runner=self-hosted runner_labels=self-hosted,linux,x64 runner_os=Linux runner_arch=X64 -->", text)
+        finished = [m for m in parse_markers(h.comments(A), A) if m.state == "finished"]
+        self.assertEqual([m.runner for m in finished], [None])           # only the start says where the run began
+        dispatch = [e for e in h.events if e["event"] == "dispatch"]
+        self.assertEqual(len(dispatch), 5)
+        for e in dispatch:
+            self.assertEqual((e["runner"], e["runner_labels"], e["runner_os"], e["runner_arch"]),
+                             ("self-hosted", ["self-hosted", "linux", "x64"], "Linux", "X64"))
+
+    def test_without_a_runner_nothing_is_added(self):
+        h = Harness()
+        h.run()
+        text = next(c for c in h.comments(A) if "state=started" in c)
+        self.assertNotIn("runner", text.split("-->")[0])
+        self.assertFalse([e for e in h.events if e["event"] == "dispatch" and "runner" in e])
+        self.assertEqual([m.runner for m in parse_markers(h.comments(A), A)], [None, None])
+
+    def test_old_markers_parse_and_the_runner_does_not_change_the_state_machine(self):
+        old = "<!-- dark-factory:run issue=GuicedEE/DarkFactory#101 attempt=1 state=started -->"
+        m = parse_markers([old], A)[0]
+        self.assertEqual((m.attempt, m.runner, m.runner_labels, m.runner_os, m.runner_arch), (1, None, None, None, None))
+        new = format_marker(A, 1, "started", runner=self.INFO)
+        self.assertEqual(history([new], A).attempt, 1)
+        self.assertTrue(history([new], A).interrupted)
+
+    def test_runner_is_read_from_the_environment_by_the_command_line(self):
+        env = {"RUNNER_ENVIRONMENT": "github-hosted", "DF_RUNNER_LABELS": "ubuntu-latest", "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64"}
+        with tempfile.TemporaryDirectory() as d:
+            events = Path(d) / "events.jsonl"
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = orch.main(["99", "--snapshot", str(FIX / "five-issues.json"), "--executor", "fake",
+                                  "--plan", str(FIX / "plan.json"), "--events", str(events)])
+            self.assertEqual(code, 0, err.getvalue() + out.getvalue())
+            dispatched = [json.loads(l) for l in events.read_text(encoding="utf-8").splitlines() if '"event": "dispatch"' in l]
+        self.assertEqual(len(dispatched), 5)
+        self.assertTrue(all(e["runner"] == "github-hosted" and e["runner_labels"] == ["ubuntu-latest"] for e in dispatched))
 
 
 class Cli(unittest.TestCase):

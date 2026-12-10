@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -47,6 +48,7 @@ from typing import Callable
 
 from darkfactory import router as rt
 from darkfactory import scenario as scen
+from darkfactory.runners import RunnerInfo, runner_from_env
 from darkfactory.executor import Executor, RunRequest, RunResult
 from darkfactory.ops import Ops
 from darkfactory.queue import QueueError, build_queue
@@ -89,12 +91,20 @@ class Marker:
     model: str | None = None
     effort: str | None = None
     rule: str | None = None
+    # Added by the runner choice (DarkFactory#14, docs/actions.md): where the run executed, on a started marker, else None.
+    runner: str | None = None             # self-hosted | github-hosted
+    runner_labels: str | None = None      # comma separated
+    runner_os: str | None = None
+    runner_arch: str | None = None
 
 
-def format_marker(key: str, attempt: int, state: str, outcome: str | None = None, route: "rt.Route | None" = None) -> str:
+def format_marker(key: str, attempt: int, state: str, outcome: str | None = None, route: "rt.Route | None" = None,
+                  runner: RunnerInfo | None = None) -> str:
     extra = f" outcome={outcome}" if outcome else ""
     if route is not None and not route.held:
         extra += rt.marker_attrs(route)
+    if runner is not None:
+        extra += runner.marker_attrs()
     return f"<!-- dark-factory:run issue={key} attempt={attempt} state={state}{extra} -->"
 
 
@@ -106,7 +116,8 @@ def parse_markers(comments: list[str], key: str) -> list[Marker]:
             a = dict(_ATTR.findall(m.group(1)))
             if a.get("issue") == key and a.get("attempt", "").isdigit() and a.get("state") in ("started", "finished"):
                 out.append(Marker(key, int(a["attempt"]), a["state"], a.get("outcome"), a.get("role"), a.get("provider"),
-                                  a.get("model"), a.get("effort"), a.get("rule")))
+                                  a.get("model"), a.get("effort"), a.get("rule"), a.get("runner"), a.get("runner_labels"),
+                                  a.get("runner_os"), a.get("runner_arch")))
     return out
 
 
@@ -447,7 +458,7 @@ class Orchestrator:
                  repair_attempts: int = 0, checker: Callable[[VerifyContext], Verdict] | None = None,
                  repair_guard: Callable[[Target, str, str], GuardReport] | None = None,
                  scenario_author: bool = True, scenario_author_attempts: int = scen.DEFAULT_ATTEMPTS,
-                 router: "rt.Router | None" = None):
+                 router: "rt.Router | None" = None, runner: RunnerInfo | None = None):
         if max_parallel < 1:
             raise ValueError("max_parallel must be at least 1")
         if repair_attempts < 0:
@@ -462,6 +473,7 @@ class Orchestrator:
         self.scenario_author, self.scenario_author_attempts = scenario_author, scenario_author_attempts
         self._author_failed: dict[str, str] = {}     # issues whose author run failed in this process: not run again
         self.router = router                         # None: today's behaviour exactly (docs/routing.md is not in force)
+        self.runner = runner                         # None: no runner fields in the marker or events (a local run)
         self._author_routes: dict[str, tuple[Item, "rt.Route"]] = {}
         self.report = RunReport()
         self._clone_root = plan.clone_root or str(Path(tempfile.gettempdir()) / "darkfactory-clones")
@@ -920,12 +932,13 @@ class Orchestrator:
         """Record the run on the board: marker first, then In Progress (a crash between the two leaves a Ready issue
         with a started marker, which is safe to dispatch again as the next attempt)."""
         it = c.item
-        self.ops.comment(it.repo, it.number, f"{format_marker(c.key, c.attempt, 'started', route=c.route)}\n"
+        self.ops.comment(it.repo, it.number, f"{format_marker(c.key, c.attempt, 'started', route=c.route, runner=self.runner)}\n"
                          f"Dark Factory orchestrator started attempt {c.attempt} at {_now()} "
                          f"from base `{c.base_sha}` on `{c.default_branch}`.")
         self.ops.set_status(it.repo, it.number, IN_PROGRESS)
         self._event("dispatch", issue=c.key, attempt=c.attempt, base_sha=c.base_sha, branch=c.default_branch,
-                    resume=c.resume, allowed_paths=c.allowed_paths, **(c.route.attrs() if c.route else {}))
+                    resume=c.resume, allowed_paths=c.allowed_paths, **(c.route.attrs() if c.route else {}),
+                    **(self.runner.event_fields() if self.runner else {}))
         self.log(f"  start {c.key} attempt {c.attempt}" + (f" on {c.route.label}" if c.route else ""))
 
     def _execute(self, c: Candidate) -> RunResult:
@@ -1394,7 +1407,7 @@ def main(argv: list[str] | None = None, *, ops: Ops | None = None, snapshot_fn: 
                             resume_interrupted=args.resume_interrupted, accept_in_review=not args.strict_done,
                             profile=args.profile, verifier=verifier, on_event=emit, dry_run=args.dry_run,
                             log=(lambda s: print(s, file=sys.stderr, flush=True)) if args.json else out,
-                            show_briefs=args.show_briefs, router=router)
+                            show_briefs=args.show_briefs, router=router, runner=runner_from_env(os.environ))
     except Refused as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

@@ -278,6 +278,61 @@ class Interventions(unittest.TestCase):
         self.assertIn("None: 0 routine / 0 protected-action.", render_markdown(led))
 
 
+class RunnerRecording(unittest.TestCase):
+    """DarkFactory#14: the runner kind, labels, OS and architecture of each dispatch, only when the events carry them."""
+
+    RUNNER = {"runner": "self-hosted", "runner_labels": ["self-hosted", "linux", "x64"], "runner_os": "Linux", "runner_arch": "X64"}
+
+    def two_runners(self):
+        return lines(ev("run_start"),
+                     ev("dispatch", issue=D2, attempt=1, base_sha=SHA, **self.RUNNER),
+                     ev("issue_finished", issue=D2, attempt=1, outcome="blocked"),
+                     ev("dispatch", issue=D2, attempt=2, base_sha=SHA, runner="github-hosted", runner_labels=["ubuntu-latest"],
+                        runner_os="Linux", runner_arch="X64"),
+                     ev("issue_finished", issue=D2, attempt=2, outcome="review"),
+                     ev("dispatch", issue=D3, attempt=1, base_sha=SHA),
+                     ev("issue_finished", issue=D3, attempt=1, outcome="review"),
+                     ev("run_end", "2026-12-10T08:05:00Z"))
+
+    def test_each_attempt_records_where_it_ran(self):
+        led = build_ledger(self.two_runners())
+        a1, a2 = led.issues[D2].attempts
+        self.assertEqual((a1.runner, a1.runner_labels, a1.runner_os, a1.runner_arch), ("self-hosted", ["self-hosted", "linux", "x64"], "Linux", "X64"))
+        self.assertEqual(a1.runner_label, "self-hosted [self-hosted, linux, x64] Linux/X64")
+        self.assertEqual(a2.runner_label, "github-hosted [ubuntu-latest] Linux/X64")
+        self.assertEqual(led.issues[D2].runners, ["self-hosted [self-hosted, linux, x64] Linux/X64", "github-hosted [ubuntu-latest] Linux/X64"])
+
+    def test_the_issue_table_gains_a_runner_column_only_when_a_dispatch_named_one(self):
+        text = render_markdown(build_ledger(self.two_runners()))
+        self.assertIn("| Issue | Outcome | Runner | Subagents |", text)
+        row = next(l for l in text.splitlines() if l.startswith(f"| {D2} "))
+        self.assertIn("`self-hosted [self-hosted, linux, x64] Linux/X64`; `github-hosted [ubuntu-latest] Linux/X64`", row)
+        self.assertIn(f"| {D3} | In Review | - |", text)          # an older event: shown as unknown, not guessed
+        plain = render_markdown(build_ledger(one_issue()))
+        self.assertNotIn("Runner", plain)
+
+    def test_older_events_without_runner_fields_still_build_and_render_unchanged(self):
+        led = build_ledger(one_issue())
+        a = led.issues[D2].attempts[0]
+        self.assertEqual((a.runner, a.runner_labels, a.runner_label, led.issues[D2].runners), (None, [], None, []))
+        self.assertEqual(led.warnings, [])
+
+    def test_labels_may_be_a_comma_list_and_bad_values_are_ignored(self):
+        led = build_ledger(lines(ev("run_start"), ev("dispatch", issue=D2, attempt=1, runner="self-hosted", runner_labels="a,b"),
+                                 ev("dispatch", issue=D3, attempt=1, runner="self-hosted", runner_labels=[1, "x"], runner_os=7),
+                                 ev("run_end")))
+        self.assertEqual(led.issues[D2].attempts[0].runner_labels, ["a", "b"])
+        self.assertEqual(led.issues[D3].attempts[0].runner_label, "self-hosted [x]")
+
+    def test_runner_and_routing_columns_together(self):
+        route = {"provider": "claude", "model": "sonnet", "rule": "default:implementer"}
+        text = render_markdown(build_ledger(lines(ev("run_start"), ev("dispatch", issue=D2, attempt=1, **route, **self.RUNNER),
+                                                  ev("issue_finished", issue=D2, attempt=1, outcome="review"), ev("run_end"))))
+        self.assertIn("| Issue | Outcome | Provider / model | Runner | Subagents |", text)
+        row = next(l for l in text.splitlines() if l.startswith(f"| {D2} "))
+        self.assertLess(row.index("implementer claude/sonnet"), row.index("`self-hosted"))
+
+
 class UnknownAndMalformed(unittest.TestCase):
     def test_unknown_event_types_are_preserved_and_counted(self):
         raw = one_issue() + lines(ev("budget_warning", issue=D2, spent=1), ev("budget_warning", spent=2), ev("future_thing", payload={"a": [1, 2]}))

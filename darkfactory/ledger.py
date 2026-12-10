@@ -132,6 +132,23 @@ class Attempt:
     model: str | None = None
     effort: str | None = None
     rule: str | None = None
+    runner: str | None = None              # runner choice (DarkFactory#14): from the dispatch event, when it carried one
+    runner_labels: list[str] = field(default_factory=list)
+    runner_os: str | None = None
+    runner_arch: str | None = None
+
+    @property
+    def runner_label(self) -> str | None:
+        """``self-hosted [self-hosted, linux] Linux/X64``, or None when the dispatch event named no runner (older events)."""
+        if not self.runner:
+            return None
+        bits = [self.runner]
+        if self.runner_labels:
+            bits.append("[" + ", ".join(self.runner_labels) + "]")
+        where = "/".join(x for x in (self.runner_os, self.runner_arch) if x)
+        if where:
+            bits.append(where)
+        return " ".join(bits)
 
 
 @dataclass
@@ -164,6 +181,16 @@ class IssueRecord:
     @property
     def commits(self) -> list[str]:
         return _merge_shas([c for a in self.attempts for c in a.commits])
+
+    @property
+    def runners(self) -> list[str]:
+        """Where the issue's attempts ran (distinct, in attempt order); empty when no dispatch event named a runner."""
+        out: list[str] = []
+        for a in self.attempts:
+            label = a.runner_label
+            if a.dispatched and label and label not in out:
+                out.append(label)
+        return out
 
     @property
     def routed_runs(self) -> list[RoutedRun]:
@@ -418,6 +445,10 @@ def build_ledger(raw: bytes | str, project: int | None = None) -> Ledger:
                 a.resume = ev.get("resume") is True
                 a.provider, a.model, a.effort, a.rule = (_str(ev, "provider"), _str(ev, "model"), _str(ev, "effort"),
                                                          _str(ev, "rule"))
+                a.runner, a.runner_os, a.runner_arch = _str(ev, "runner"), _str(ev, "runner_os"), _str(ev, "runner_arch")
+                labels = ev.get("runner_labels")
+                a.runner_labels = ([x for x in labels if isinstance(x, str)] if isinstance(labels, list)
+                                   else [x for x in labels.split(",") if x] if isinstance(labels, str) else [])
                 r.state = "interrupted"
         elif name == "executor_finished" and issue:
             a = attempt_for(issue, _int(ev, "attempt", 1))
@@ -719,13 +750,18 @@ def render_markdown(ledger: Ledger) -> str:
     L += ["## Issues", ""]
     rows = []
     routed = any(r.routed_runs for r in ledger.issues.values())
+    on_runners = any(r.runners for r in ledger.issues.values())
     for r in ledger.issues.values():
         row = [r.key, r.state, r.dispatches or "0", r.repairs, _issue_elapsed(r), _issue_tokens(r), _issue_cost(r),
                ", ".join(f"`{c[:12]}`" for c in r.commits) or "none reported"]
+        if on_runners:      # only when a dispatch event named the runner (DarkFactory#14), so earlier ledgers read the same
+            row.insert(2, "; ".join(f"`{x}`" for x in r.runners) or "-")
         if routed:          # the column exists only for a run that used --routing, so earlier ledgers read the same
             row.insert(2, "; ".join(_run_label(x) for x in r.routed_runs) or "-")
         rows.append(row)
     head = ["Issue", "Outcome", "Subagents", "Repairs", "Elapsed", "Tokens", "Cost", "Commits"]
+    if on_runners:
+        head.insert(2, "Runner")
     if routed:
         head.insert(2, "Provider / model")
     L += _table(head, rows) if rows else ["No issue was attempted, held or interrupted."]
