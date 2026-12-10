@@ -34,6 +34,22 @@ on:
         description: Print the queue and the chosen provider and model and change nothing.
         type: boolean
         default: false
+      verify:
+        description: Run the independent verifier on each issue that reaches In Review.
+        type: boolean
+        default: false
+      check-command:
+        description: Run this command in a fresh clone of the default branch after an issue reaches In Review. Empty disables the check. Arguments use POSIX quoting and run without a shell.
+        type: string
+        default: ""
+      repair-attempts:
+        description: Maximum repair attempts after a failed check or verification. 0 disables repair.
+        type: number
+        default: 2
+      resume-interrupted:
+        description: Start an interrupted In Progress run again as the next attempt.
+        type: boolean
+        default: false
       runner-mode:
         description: "auto: a self-hosted runner when one with runner-labels is online, else ubuntu-latest. self-hosted: always runner-labels, never falls back. hosted: always ubuntu-latest."
         type: string
@@ -333,6 +349,10 @@ jobs:
           DF_MAX_ISSUES: ${{ inputs.max-issues }}
           DF_MAX_SLICES: ${{ inputs.max-slices }}
           DF_SCENARIO_AUTHOR_ATTEMPTS: ${{ inputs.scenario-author-attempts }}
+          DF_VERIFY: ${{ inputs.verify }}
+          DF_CHECK_COMMAND: ${{ inputs.check-command }}
+          DF_REPAIR_ATTEMPTS: ${{ inputs.repair-attempts }}
+          DF_RESUME_INTERRUPTED: ${{ inputs.resume-interrupted }}
         run: |
           set -uo pipefail
           rc=0
@@ -346,6 +366,10 @@ jobs:
           if [ -n "$DF_PLAN_PATH" ]; then args+=(--plan "$DF_PLAN_PATH"); fi
           if [ -n "${DF_SCENARIO_AUTHOR_ATTEMPTS:-}" ]; then args+=(--scenario-author-attempts "$DF_SCENARIO_AUTHOR_ATTEMPTS"); fi
           if [ "$DF_DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          if [ "$DF_VERIFY" = "true" ]; then args+=(--verify); fi
+          if [ -n "$DF_CHECK_COMMAND" ]; then args+=(--check "$DF_CHECK_COMMAND"); fi
+          args+=(--repair-attempts "$DF_REPAIR_ATTEMPTS")
+          if [ "$DF_RESUME_INTERRUPTED" = "true" ]; then args+=(--resume-interrupted); fi
           # The sandbox mode is the explicit one the routing policy names (-s read-only or workspace-write).
           # darkfactory.drive is the orchestrator plus the stop conditions, the pause switch and the status comment. Its exit
           # code is the stop condition (docs/orchestrate.md): 0 complete, 10 waiting, 11 paused, 12 failure-budget,

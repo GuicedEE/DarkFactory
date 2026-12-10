@@ -49,6 +49,11 @@ jobs:
       plan: factory/plan.json
       # A scheduled run and an issue event are real runs; only a manual dispatch can be a dry run.
       dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+      # Pin both SHA references to a revision that includes DarkFactory#20 before enabling these options.
+      # verify: false   # true runs the independent verifier on issues that reach In Review
+      # check-command: ""   # optional command in a fresh default-branch clone, with POSIX quoting and no shell
+      # repair-attempts: 2   # maximum after a failed check or verification; 0 disables repair
+      # resume-interrupted: false   # true restarts interrupted In Progress runs as the next attempt
       # Where it runs (docs/actions.md#choosing-the-runner). auto: an online self-hosted runner that carries runner-labels,
       # else GitHub-hosted. self-hosted: always runner-labels, never falls back. hosted: always ubuntu-latest.
       runner-mode: ${{ github.event_name == 'workflow_dispatch' && inputs.runner-mode || 'auto' }}
