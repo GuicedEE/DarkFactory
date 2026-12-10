@@ -290,6 +290,12 @@ class UnknownAndMalformed(unittest.TestCase):
         self.assertIn("| budget_warning | 2 | no (preserved below) |", text)
         self.assertEqual(led.issues[D2].state, "In Review")                  # unknown events do not disturb the known ones
 
+    def test_repair_start_and_attempt_pair_counts_one_attempt(self):
+        raw = one_issue() + lines(ev("repair_start", issue=D2, attempt=1), ev("repair_attempt", issue=D2, attempt=1, result="failed"),
+                                  ev("repair_escalated", issue=D2, attempts=1))
+        led = build_ledger(raw)
+        self.assertEqual((led.repair_attempts, led.issues[D2].repairs), (1, 1))
+
     def test_repair_events_count_as_repair_attempts_and_are_still_preserved(self):
         raw = one_issue() + lines(ev("repair_attempt", issue=D2, attempt=1), ev("repair_attempt", issue=D2, attempt=2),
                                   ev("repair_finished", issue=D2, attempt=2, ok=True))

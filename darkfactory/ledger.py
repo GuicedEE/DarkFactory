@@ -38,7 +38,10 @@ KNOWN_EVENTS = frozenset({
 
 # Event names (from other modules) that each count as ONE repair attempt of the issue in their ``issue`` field.
 # Every other event whose name starts with "repair" is still preserved and counted as an unknown event type.
-REPAIR_ATTEMPT_EVENTS = frozenset({"repair", "repair_attempt", "repair_start", "repair_started"})
+# The orchestrator (darkfactory/repair.py) emits repair_start when an attempt begins and repair_attempt when it ends.
+# Counting both would double-count, so only the completed-attempt event counts. repair_start and repair_escalated are
+# preserved and listed as other event types.
+REPAIR_ATTEMPT_EVENTS = frozenset({"repair_attempt"})
 
 OUTCOME_LABELS = {"review": "In Review", "done": "Done", "blocked": "Blocked", "failed": "failed"}
 OUTCOME_ORDER = ("In Review", "Done", "Blocked", "failed", "held", "interrupted")

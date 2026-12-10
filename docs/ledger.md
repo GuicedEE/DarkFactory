@@ -33,7 +33,7 @@ Intervention count first, then the project, issues with their outcomes, subagent
 | Issues attempted | distinct `issue` of `dispatch` events | - |
 | Subagents started | number of `dispatch` events (one per attempt) | - |
 | Attempts | `dispatch` events per issue, plus repair attempts | - |
-| Repair attempts | events named `repair`, `repair_attempt`, `repair_start` or `repair_started` with an `issue` (constant `REPAIR_ATTEMPT_EVENTS`); every `repair*` event is also preserved verbatim | `0 (no repair events in the stream)` |
+| Repair attempts | `repair_attempt` events with an `issue`, one per finished attempt as emitted by `darkfactory/repair.py` (constant `REPAIR_ATTEMPT_EVENTS`; `repair_start` and `repair_escalated` are preserved, not counted, so an attempt is never counted twice); every `repair*` event is also preserved verbatim | `0 (no repair events in the stream)` |
 | Elapsed time per issue | sum of `elapsed_s` of its `executor_finished` events (measured by the executor), else of `issue_finished` | `unavailable` |
 | Elapsed time in total | wall clock between the first and last event of each run segment, plus the sum of subagent time | `unavailable` |
 | Token usage | `details.usage` of `executor_finished` (`input_tokens`, `output_tokens`, `cache_*`) | `unavailable` |
