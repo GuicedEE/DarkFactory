@@ -17,6 +17,10 @@ The protocol and guardrails live with the rest of the suite documentation in Dev
 | Orchestrator | Work the next parallel slice with one subagent per issue | [DarkFactory#4](https://github.com/GuicedEE/DarkFactory/issues/4) |
 | Run ledger | Record progress, cost and human interventions for each run | [DarkFactory#1](https://github.com/GuicedEE/DarkFactory/issues/1) |
 
+## Running it from GitHub Actions
+
+[docs/actions.md](docs/actions.md) describes the reusable workflow [.github/workflows/drive-board.yml](.github/workflows/drive-board.yml) and the caller template [templates/dark-factory-caller.yml](templates/dark-factory-caller.yml): issue events and a 15-minute board poll start the orchestrator on a runner as the GitHub App, with the secrets and App permissions the maintainer must create listed there.
+
 ## Layout and tests
 
 Python 3.11+, standard library only, with the GitHub CLI (`gh`) for GitHub access. Everything reads or writes a board snapshot ([darkfactory/snapshot.py](darkfactory/snapshot.py)), so tests run on recorded fixtures.
