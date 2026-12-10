@@ -110,6 +110,8 @@ New event types, each with the usual `ts`, `project` and `pass` fields; the exis
 | `repair_attempt` | `issue`, `attempt`, `ordinal`, `limit`, `result` (`fixed`, `failed`, `rejected`), `base_sha`, `head_sha`, `files`, `violations` (kinds), `elapsed_s`, `detail`. |
 | `repair_escalated` | `issue`, `attempts`, `limit`, `reason`. |
 
+With `--routing` ([routing.md](routing.md)) the diagnoser of every attempt is routed as role `diagnoser` (attempt number: started runs plus started repairs plus one, so the first repair is at least attempt 2 and an `attempt_min` rule escalates it). The `started` repair marker then also carries `role=diagnoser provider=... model=... effort=... rule=...`, and `repair_start` and `repair_attempt` carry `provider`, `model`, `effort` and `rule`. If no candidate can be used the repair loop does not start an attempt (none is spent): it escalates with `reason=error` and a comment that names every skip reason, and emits `route_held`. A provider that cannot start the diagnoser mid-attempt is replaced inside the attempt; if none is left the attempt is recorded as `failed` and escalates the same way. `Repairer(..., route=callable, runner=callable)` is the hook; without them the executor is used directly as before.
+
 After a repair, `issue_finished` is the existing event: outcome `review` with a detail such as `repaired by attempt 2 (2 of 2)`, or `blocked` with `repair exhausted: ...`. The `verified` event is not repeated for rechecks; each `repair_attempt` is the record of its recheck.
 
 ## Library

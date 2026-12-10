@@ -1,0 +1,73 @@
+"""A stand-in for the codex CLI, used by tests/test_codex_executor.py. It never talks to any service.
+
+``--version`` and ``login status`` and ``exec --help`` answer like the real CLI (``STUB_LOGIN=out`` makes the login check
+fail, ``STUB_HELP=old`` drops the flags the executor needs). ``exec`` records its argv, working directory, stdin and
+whether CODEX_API_KEY was visible to the file named by STUB_OUT, then acts according to STUB_MODE:
+
+ok (print a final message) | exit1 | model_refused | quota | not_logged_in | sleep | push (commit a file and push it)
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+FLAGS = "--sandbox --model --config --color --skip-git-repo-check --ephemeral --output-last-message"
+
+
+def git(*args):
+    env = {**os.environ, "GIT_AUTHOR_NAME": "stub", "GIT_AUTHOR_EMAIL": "stub@example.invalid",
+           "GIT_COMMITTER_NAME": "stub", "GIT_COMMITTER_EMAIL": "stub@example.invalid"}
+    subprocess.run(["git", *args], check=True, capture_output=True, env=env)
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if args == ["--version"]:
+        print("codex-cli 9.9.9-stub")
+        return 0
+    if args[:2] == ["login", "status"]:
+        if os.environ.get("STUB_LOGIN") == "out":
+            print("Not logged in", file=sys.stderr)
+            return 1
+        print("Logged in using ChatGPT", file=sys.stderr)
+        return 0
+    if args[:2] == ["exec", "--help"]:
+        print("Run Codex non-interactively\n" + "\n".join(f"  {f}" for f in FLAGS.split()
+                                                          if os.environ.get("STUB_HELP") != "old" or f in ("--model",)))
+        return 0
+    prompt = sys.stdin.read()
+    with open(os.environ["STUB_OUT"], "w", encoding="utf-8") as fh:
+        json.dump({"argv": args, "cwd": os.getcwd(), "stdin": prompt, "saw_codex_api_key": "CODEX_API_KEY" in os.environ}, fh)
+    mode = os.environ.get("STUB_MODE", "ok")
+    print("model: stub-model\nsandbox: stub", file=sys.stderr)
+    if mode == "sleep":
+        time.sleep(60)
+    if mode == "exit1":
+        print("boom", file=sys.stderr)
+        return 1
+    if mode == "model_refused":
+        print("ERROR: unexpected status 400 Bad Request: {\"error\": {\"message\": \"The 'gpt-x' model is not supported when "
+              "using Codex with a ChatGPT account.\", \"code\": \"model_not_found\", "
+              "\"subreason\": \"model_not_in_accessible_catalog\"}}", file=sys.stderr)
+        return 1
+    if mode == "quota":
+        print("ERROR: You've hit your usage limit. Try again later.", file=sys.stderr)
+        return 1
+    if mode == "not_logged_in":
+        print("Not logged in. Please run `codex login`.", file=sys.stderr)
+        return 1
+    if mode == "push":
+        os.makedirs("notes", exist_ok=True)
+        with open("notes/hello.txt", "w", encoding="utf-8") as fh:
+            fh.write("hello\n")
+        git("add", "notes/hello.txt")
+        git("commit", "-m", "Add hello note")
+        git("push", "origin", "HEAD:master")
+    print("Status: In Review")
+    print("tokens used\n1,234", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

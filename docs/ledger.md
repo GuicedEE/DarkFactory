@@ -88,6 +88,14 @@ Options: `--kind` (default `routine`), `--issue owner/repo#n`, `--project N`, `-
 
 Ambiguous cases are not guessed: an interrupted issue that is dispatched again without `--resume-interrupted` could be a human returning it to Ready or a crash between two writes, so it is not counted automatically. Record it if it was a person.
 
+## Routing
+
+A run that used `--routing` ([routing.md](routing.md), DarkFactory#12) adds fields to the events, and the ledger shows them (additive: a stream without them renders exactly as before, with no new column or section):
+
+* The **Issues** table gains a `Provider / model` column listing every routed run of the issue as `role provider/model (effort)`: implementer attempts (from `dispatch`), diagnoser attempts (from `repair_attempt`) and the scenario author (from `scenario_author_start`).
+* A **Routing** section aggregates runs by role, provider and model: runs, implementer attempts that ended In Review, repairs that fixed the failure (`Repaired`), Blocked, failed (including rejected repairs), elapsed time and cost. Cost stays `unavailable` for a provider that does not report it (a ChatGPT login reports none), and partial figures are marked partial. Nothing is estimated.
+* **Notes** list, per issue, the candidates a route skipped and why (`route`, from `skipped`) and routing holds (`route_held`). `route` and `route_held` are known event types; `scenario_author_*` and `repair_*` events stay preserved as unknown types, with the fields above read from them.
+
 ## Unknown events and malformed lines
 
 * An event whose type the ledger does not know is **kept**: every one is counted in the Events table (`no (preserved below)`), attributed to its issue in the notes when it has an `issue`, and listed in full in the *Unknown event types* section with its line number. Repair events from DarkFactory#6 therefore appear whatever they are called; the ones named in `REPAIR_ATTEMPT_EVENTS` are additionally counted as repair attempts.

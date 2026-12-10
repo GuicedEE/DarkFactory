@@ -1,12 +1,12 @@
 # Provider and model routing policy
 
-This document says which provider, model, reasoning effort, budget and permission set each ticket and each role gets, and what happens when a provider cannot be used. It is a design: there is no router code yet (that is [DarkFactory#12](https://github.com/GuicedEE/DarkFactory/issues/12)). The example policy is [routing.example.json](routing.example.json). It is checked against the keys below by `tests/test_routing_example.py`.
+This document says which provider, model, reasoning effort, budget and permission set each ticket and each role gets, and what happens when a provider cannot be used. It was written first as a design ([DarkFactory#11](https://github.com/GuicedEE/DarkFactory/issues/11)) and is implemented by [DarkFactory#12](https://github.com/GuicedEE/DarkFactory/issues/12): see [Implementation notes](#implementation-notes) for what exists, the flags, and where the implementation differs from the text below. The example policy is [routing.example.json](routing.example.json). It is checked against the keys below by `tests/test_routing_example.py` and loads through `darkfactory/router.py` without a warning.
 
 It sits on top of the existing pieces and changes none of them: the [Executor](../darkfactory/executor.py) interface and its `claude` permission allow-list, the [orchestrator](orchestrate.md) run markers and events, the [repair loop](repair.md) and the [ledger](ledger.md). The role split comes from the [scenarios document](https://github.com/GuicedEE/DevelopmentSuite/blob/master/docs/DARK-FACTORY-SCENARIOS.md) and the hosted worker mapping from the [agent workflow](https://github.com/GuicedEE/DevelopmentSuite/blob/master/docs/GUICED-AGENT-WORKFLOW.md).
 
 ## Current state, stated plainly
 
-On 2026-12-10, on the operator machine, neither provider can run a factory subagent: the `claude` CLI is not logged in, and `codex-cli 0.46.0`, although logged in, was refused every model it was tried with (see [Codex findings](#codex-findings)). With the policy below in force, the router would skip every candidate and hold every issue. That is the intended behaviour, not a bug. Every model name in this document and in the example file is an example. None is verified as available locally.
+On 2026-12-10, on the operator machine, the `claude` CLI is not logged in, and `codex-cli 0.46.0`, although logged in, was refused every model it was tried with (see [Codex findings](#codex-findings)). After the CLI was upgraded to 0.175.0 the config default model answers a read-only prompt (see [Codex on this machine, 0.175.0](#codex-on-this-machine-01750)), but native Windows cannot run shell commands in the Codex sandbox, so for delivery roles the router has no usable provider here until Codex runs inside WSL2 or `claude` is logged in. With the example policy in force it skips every candidate and holds every issue. That is the intended behaviour, not a bug. Every model name in this document and in the example file is an example. None is verified as available locally except the config default that the read-only smoke run used.
 
 ## Policy file
 
@@ -31,6 +31,7 @@ One JSON file (standard library only; no YAML). Unknown keys are an error, so a 
 | `cli` | The executable name: `claude` or `codex`. |
 | `login` | Must be `cli-login`: the provider uses the credentials its own CLI stored when the operator logged in. The policy never carries a secret, and the router never reads one. |
 | `enabled` | Optional boolean, default `true`. `false` is the operator's switch to take a provider out without editing rules (skip reason `provider-disabled`). |
+| `launcher` | Optional list of strings, `codex` only: a command prefix that the CLI is run behind, for example `["wsl", "-d", "Ubuntu", "--"]` to run Codex inside WSL2. Never contains a bypass flag. Added by DarkFactory#12. |
 
 ### Independence keys
 
@@ -81,7 +82,7 @@ The **attempt number** is one more than the number of executions already started
 | Key | Meaning |
 | --- | --- |
 | `provider` | A declared provider. |
-| `model` | The model identifier or alias as the provider's CLI takes it. |
+| `model` | The model identifier or alias as the provider's CLI takes it. Optional: when absent the CLI's own default model is used (recorded as `default`; for independence it is that provider's default model). |
 | `effort` | Requested reasoning effort, a string the provider's CLI accepts (for example `low`, `medium`, `high`). The executor maps it to the CLI (`-c model_reasoning_effort=...` for `codex`, verified to take effect in the run banner). Where a CLI has no such flag the value is recorded and not applied. |
 | `note` | Optional text. |
 
@@ -105,13 +106,13 @@ A permission profile names the exact permission set for each provider. The entry
 | `approval_policy` | Must be `never`: a non-interactive run cannot wait for a person. |
 | `network_access` | Boolean, `sandbox_workspace_write.network_access`. Meaningful only with `workspace-write`. |
 
-No profile may carry a bypass setting. The flags `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--dangerously-bypass-approvals-and-sandbox` (alias `--yolo`) and the modes `bypassPermissions` and `danger-full-access` are never produced, and the executor's `assert_no_bypass` list (today the `claude` flags only) is to be extended to the Codex flags and modes when the Codex executor is written.
+No profile may carry a bypass setting. The flags `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--dangerously-bypass-approvals-and-sandbox` (alias `--yolo`) and the modes `bypassPermissions` and `danger-full-access` are never produced, and the executor's `assert_no_bypass` list covers the Codex flags and modes as well as the `claude` ones (done in DarkFactory#12; the policy loader also refuses a bypass key or value anywhere in the file).
 
 ## Evaluation
 
 For one ticket and one role, with the attributes above and the policy:
 
-1. **Validate.** An invalid policy file (unknown key, undeclared provider or profile, duplicate rule id, a profile with a bypass setting, a missing default) holds every issue with reason `policy-invalid`. Nothing is guessed.
+1. **Validate.** An invalid policy file (unknown key, undeclared provider or profile, duplicate rule id, a profile with a bypass setting, a missing default) is refused as a whole. Nothing is guessed. (Implemented as a refusal at start, see [Implementation notes](#implementation-notes); the design text said every issue would be held with reason `policy-invalid`.)
 2. **Select the route.** Walk `rules` in file order and take the **first** rule whose `match` holds. If none holds, take `defaults[role]`. The matched `id` (or `default:<role>`) is recorded. There is no specificity scoring and no merging, so the precedence is the file order: put escalation rules first, then specific rules, then general ones. A rule written after one that always matches first is dead; the router should report such rules when it loads the file.
 3. **Order the candidates.** Keep the route's order. If `independence.prefer_different_provider` is true, move candidates whose provider none of the other side's recorded runs used in front of the rest, keeping their relative order.
 4. **Filter.** For each candidate in order, take the first failing check as its skip reason, in this order: `provider-disabled`; `no-permission-profile` (the route's profile has no entry for the provider); `profile-not-approved`; the provider health reasons below; `independence-model` or `independence-provider`.
@@ -183,7 +184,7 @@ The provider and model of every run are recorded in three places. All additions 
   The scenario author and a model-backed verifier, which the orchestrator does not wrap, post the same attributes in a marker of their own with their comment or receipt:
   `<!-- dark-factory:route issue=owner/repo#n role=scenario_author provider=claude model=opus effort=medium rule=default:scenario_author -->`
   These markers are what the independence rule reads later.
-* **Events.** `route` (selected: `issue`, `role`, `attempt`, `rule`, `provider`, `model`, `effort`, `profile`, `budget`, `skipped` as a list of `{provider, model, reason}`), and `route_held` (`issue`, `role`, `attempt`, `rule`, `skipped`). The existing `dispatch`, `repair_start` and `executor_finished` events gain `provider`, `model` and `effort`.
+* **Events.** `route` (selected: `issue`, `role`, `attempt`, `rule`, `provider`, `model`, `effort`, `profile`, `budget`, `skipped` as a list of `{provider, model, reason}` with an optional `detail`), and `route_held` (`issue`, `role`, `attempt`, `rule`, `skipped`, `reason`). The existing `dispatch`, `repair_start`, `repair_attempt`, `scenario_author_start` and `executor_finished` events gain `provider`, `model`, `effort` and `rule` (only for a routed run; without `--routing` they are unchanged). Implementation additions: `route` also carries `why` (the matching rule and the skips in one sentence), `fallback_from` (a start-failure fallback within one attempt) and `dry_run`.
 * **Ledger.** The ledger shows provider, model and effort per attempt and aggregates by role, provider and model: attempts, issues that reached In Review, repair attempts, Blocked and failed runs, elapsed time, and cost where the provider reports it. Cost is `unavailable` for a provider that does not report it, and is never estimated.
 
 ## Secrets
@@ -259,6 +260,69 @@ What this establishes and does not:
 
 To finish the sandbox check once a model works, run the same two prompts with the two settings (`network_access` unset, then `true`), no GitHub access, and record the outcome.
 
+## Codex on this machine, 0.175.0
+
+Recorded by the maintainer on 2026-12-10 on the issue ([DarkFactory#12](https://github.com/GuicedEE/DarkFactory/issues/12)) after `npm install -g @openai/codex@latest` took the CLI from 0.46.0 to 0.175.0, and by the live smoke run of DarkFactory#12:
+
+* **Model access works.** A read-only `codex exec` with the config default model answers a trivial prompt (14,586 tokens). The `model_not_in_accessible_catalog` refusal above was the old CLI. The smoke run through `CodexExecutor` (read-only, one word, a throwaway directory, no `-m`) answered in about 12 seconds with the config default `gpt-6.1-sol` and 13,719 tokens.
+* **The native Windows sandbox cannot run commands non-interactively.** With `-s workspace-write`, with and without `-c sandbox_workspace_write.network_access=true`, the shell command was rejected ("approval request failed") and the agent saw a read-only filesystem, so no command ran and no file was written. The CLI's own feature list shows its Windows sandbox flags as removed or under development. The network switch could therefore not be observed.
+* **WSL2 (Ubuntu) is installed here; Codex is not installed in it.** Codex shell execution needs its own install and login inside WSL, which is what `launcher` is for.
+* No bypass flag was used anywhere. In 0.175.0 `-c` is marked deprecated in the help ("Prefer a dedicated flag"), but it is the only way to set the effort and the network switch, and it still works for the settings the executor passes.
+
+## Implementation notes
+
+[DarkFactory#12](https://github.com/GuicedEE/DarkFactory/issues/12). Python 3.11+, standard library only.
+
+### What exists
+
+| Piece | Where |
+| --- | --- |
+| Policy loader and validator (every rule of this document, all problems reported at once), dead-rule warnings, `python -m darkfactory.router check FILE` | `darkfactory/router.py` |
+| `route(policy, issue attributes, role, attempt, availability, history)` and `Router.route_issue(item, role, comments)`: precedence, ordering, filtering, independence, hold; `python -m darkfactory.router route FILE --role ...` explains one decision | `darkfactory/router.py` |
+| `Availability`: provider health asked once per provider, plus verdicts learned while running (model not accessible, quota) kept for the rest of the run | `darkfactory/router.py` |
+| History readers: `collect_runs` (independence) and `routing_attempt` (the attempt number: started run markers plus started repair markers, plus one) | `darkfactory/router.py` |
+| `RoutedExecutor`: runs a request on the executor its route names, with the route's profile, model, effort and time cap | `darkfactory/router.py` |
+| `CodexExecutor`, `codex_argv`, `assert_codex_argv` | `darkfactory/codex_executor.py` (re-exported lazily by `darkfactory.executor`) |
+| Per issue and role routing in the orchestrator, markers and events | `darkfactory/orchestrate.py` |
+| The diagnoser routed per repair attempt, marker and events | `darkfactory/repair.py` |
+| Provider and model per issue, and a routing table | `darkfactory/ledger.py`, [ledger.md](ledger.md) |
+
+### Flags
+
+`python -m darkfactory.orchestrate <project> --routing FILE [--codex CMD] ...` (see [orchestrate.md](orchestrate.md#routing)). Without `--routing` nothing changes: no route, no extra marker attribute, no extra event field. With it, `--model` is refused (the policy names the model), `--executor command` is refused, `--max-budget-usd`, `--timeout-minutes` and `--tools` are replaced by each route's budget and profile, and `--allow-rule` still adds explicit allow rules for `claude` routes that have tool profiles. In a `--snapshot` rehearsal every provider is assumed usable.
+
+### Codex command line
+
+```text
+[launcher...] codex exec --color never --ephemeral -s <read-only|workspace-write> -c approval_policy=never
+    [-c sandbox_workspace_write.network_access=true]   only when the profile says network_access and the sandbox is workspace-write
+    [-m <model>]                                       only when the policy names a model
+    [-c model_reasoning_effort=<effort>]               only when the candidate names an effort
+    -                                                  the brief on stdin
+```
+
+The brief is on stdin, the working directory is the isolated clone (inherited, no `-C`, so it works through a launcher), the output is captured in the log directory (`<repo>-<n>-a<attempt>[-r<repair>]-codex.out.txt`, and `-t2`, `-t3` for a second run of the same attempt) and the time cap is the route's `budget.minutes`. `CODEX_API_KEY` is removed from the subagent's environment. The executor refuses to run (an `ExecutorError`, reported as a run that could not start) if the arguments, the launcher or the extra arguments contain `--dangerously-bypass-approvals-and-sandbox`, `--yolo`, `--full-auto`, `danger-full-access`, a missing or second `-s`, an approval policy other than `never`, a `sandbox_mode` or writable-root override, or `--add-dir`. Preflight (`codex --version`, `codex exec --help` for the flags it needs, `codex login status`) feeds the router's availability as `cli-missing` or `not-logged-in`; no credential file is read and none is printed.
+
+### Running Codex through WSL2
+
+Delivery roles run `git`, `gh` and builds, which the native Windows sandbox cannot do under Codex. The route for them is Codex inside WSL2. Not done on the operator machine, so none of this has been run:
+
+1. In Ubuntu: install Node and the CLI (`npm install -g @openai/codex`), then `codex login`. The login is separate from the Windows one.
+2. In Ubuntu: `git` and `gh`, each authenticated there. The Windows credentials are not shared with WSL.
+3. In the policy: `"codex": {"cli": "codex", "login": "cli-login", "launcher": ["wsl", "-d", "Ubuntu", "--"]}`.
+4. The clone is made by the orchestrator's host `git` at a Windows path and appears inside WSL under `/mnt/c/...`. Git in WSL may need `safe.directory` for it and file operations there are slow. Prefer a `clone_root` in the plan that Windows can reach inside the WSL file system (`\\wsl.localhost\Ubuntu\...`), once that has been tried.
+5. A maintainer decision (2 above) approves the `delivery` entry for Codex. Until then it is `approved: false` and the router skips it.
+
+### Differences from the design text above
+
+* An invalid policy is refused at start (exit 2, nothing dispatched, the problems listed) instead of holding every issue. It cannot dispatch either way; refusing is clearer and `python -m darkfactory.router check FILE` shows the same message.
+* A hold emits `route_held` and also the existing `held` event, so the report, the exit code and the ledger treat it like every other held issue. It still posts no comment and writes nothing.
+* A hold for the diagnoser happens inside the repair loop, where the issue is already In Progress with a failing receipt. It is escalated like any repair that cannot run (`repair-escalated` with `reason=error`, Blocked, a decision-required comment naming the skip reasons) and no repair attempt is spent.
+* A start failure (a model the account cannot use, no login) reported by an executor in `details["unavailable"]` is handled inside the attempt: the verdict is remembered, the next candidate is routed and run, and a `dark-factory:route ... fallback_from=...` marker says where the attempt went. When nothing is left, the issue goes back to Ready with a `finished ... outcome=held` marker (decision 8). Nothing in it is a failed run.
+* The `claude` login is not probed in preflight: the first start of a logged-out CLI fails with "Not logged in", which the executor reports as `not-logged-in`.
+* `model` is optional in a candidate; the CLI's own default is used and recorded as `default`.
+* The `scenario_author` route marker is `dark-factory:route`, posted in the same comment as the scenario-author `started` marker, because the orchestrator now wraps the author. A model-backed verifier is routed with `Orchestrator.route_for(item, "verifier")`; `darkfactory.verify` itself is deterministic and uses no model.
+
 ## Revising the policy from ledger data
 
 The example is a hypothesis. Which model is best for a role is not known and is not assumed from a name, a price or a benchmark: it is measured, from the runs. "Best model" is a finding, not a premise. The ledger already counts attempts, repair attempts, elapsed time, cost where reported and human interventions; with provider and model recorded per run it can answer per role and rule:
@@ -276,17 +340,21 @@ Method: change one rule at a time, in a commit that cites the ledger files it re
 
 ## Decisions needed from the maintainer
 
-1. **Provider access.** Codex CLI 0.46.0 cannot use any model on the ChatGPT account (both models refused); the `claude` CLI is not logged in. Until one is fixed the router holds everything. Upgrade the Codex CLI and/or log in to `claude`.
-2. **Codex permission set for delivery.** Choose one: (a) approve the coarse `delivery` entry for Codex (`workspace-write`, `network_access=true`: any command may use the network, no allow-list); (b) change the delivery protocol so that for Codex runs the orchestrator, not the model, pushes and comments; (c) use Codex only for no-network profiles such as `review-readonly`. The example ships as (c).
-3. **Codex on Windows.** The sandbox could not be shown to be enforced natively on Windows. Decide whether Codex runs go through WSL, or wait for the sandbox check above.
-4. **Independence.** Confirm `require: model` (the example) or `provider`, and that the diagnoser counts on the implementer's side.
-5. **Budgets.** The `usd` and `minutes` values are placeholders. A ChatGPT login reports no cost, so for Codex only the time cap applies. Accept that, or require a metered API route.
+Updated by DarkFactory#12 with what was found since; the numbering is kept.
+
+1. **Provider access.** Codex CLI 0.175.0 works for the config default model; `claude` is not logged in. Until a delivery-capable provider exists (decision 3) the router holds delivery roles. Log in to `claude`, and/or install and log in Codex inside WSL2.
+2. **Codex permission set for delivery.** Still open. Choose one: (a) approve the coarse `delivery` entry for Codex (`workspace-write`, `network_access=true`: any command may use the network, no allow-list); (b) change the delivery protocol so that for Codex runs the orchestrator, not the model, pushes and comments; (c) use Codex only for no-network profiles such as `review-readonly`. The example ships as (c). The network switch was never observed (see [Codex on this machine, 0.175.0](#codex-on-this-machine-01750)), so (a) is approved blind until it has been seen to work inside WSL2.
+3. **Codex on Windows.** Answered for native Windows: the sandbox cannot run shell commands non-interactively there, so Codex on native Windows is only for roles that need no command (a read-only reviewer, a no-command verifier). Delivery roles need Codex inside WSL2 (`launcher`, below), which is not installed on the operator machine yet, or another provider.
+4. **Independence.** Confirm `require: model` (the example) or `provider`, and that the diagnoser counts on the implementer's side (implemented that way).
+5. **Budgets.** The `usd` and `minutes` values are placeholders. A ChatGPT login reports no cost, so for Codex only the time cap applies (it becomes the executor timeout). Accept that, or require a metered API route.
 6. **Revision threshold.** The minimum number of finished issues per route before the policy is changed from ledger data.
+7. **A scenario-author retry is routed as the same attempt.** The attempt number counts run and repair markers only (as designed), so a second scenario-author run on an issue gets the same route as the first. Say whether author retries should escalate, which needs the author's own started markers counted.
+8. **A start failure after the marker costs an attempt number.** When a provider cannot start (a model the account cannot use, no login) and nothing else is usable, the run marker is already posted, so the issue returns to Ready with a closed `outcome=held` marker and the next run is attempt k+1. The alternative is a probe run before the marker, which spends a model call per issue.
 
 ## Limits
 
-* No router exists. The evaluation, the markers and the events are specified here and not implemented or tested beyond the example file's checks.
-* The independence rule reads recorded markers. Runs started outside the orchestrator that leave no marker are invisible to it.
+* The independence rule reads recorded markers. Runs started outside the orchestrator that leave no marker are invisible to it. A candidate that could not start and was replaced inside one attempt stays in the history (its `route` marker is not removed), which can only make independence stricter.
 * The attempt number counts started markers, so a run that fails before the marker (a hold) does not escalate anything.
-* Effort and budget are requests: how far each CLI honours them is for the executors to establish and report.
-* The Codex sandbox and network behaviour is documentation-derived, as above.
+* Effort and budget are requests: how far each CLI honours them is for the executors to establish and report. For Codex the effort is passed as `-c model_reasoning_effort=...` (shown in the run banner in 0.46.0; not re-checked in 0.175.0). For `claude` the effort is recorded and not applied. `budget.usd` applies to `claude` only (`--max-budget-usd`, default 5 when the route names none).
+* Only `model-not-accessible` and `not-logged-in` are recognised as "could not start" from the executors' output (the first from the documented 0.46.0 message, the second from the `claude` message in [orchestrate.md](orchestrate.md) and a guessed Codex one). A quota message is recorded and stops later routing to that provider, but the run that hit it stays an ordinary failed run, because tools may already have run.
+* The Codex sandbox and network behaviour on Linux or WSL2 has not been observed.

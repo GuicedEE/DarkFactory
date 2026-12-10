@@ -421,5 +421,59 @@ class Cli(unittest.TestCase):
             self.assertNotIn(word, src)
 
 
+class RoutingColumns(unittest.TestCase):
+    """DarkFactory#12: provider and model per issue, appearing only when the run used --routing."""
+
+    def routed(self):
+        route = {"provider": "codex", "model": "gpt-6.2-sol", "effort": "medium", "rule": "default:implementer"}
+        return lines(
+            ev("run_start", resume_interrupted=False),
+            ev("route", issue=D2, role="scenario_author", attempt=1, rule="default:scenario_author", provider="claude", model="opus",
+               effort="medium", profile="delivery", budget={"minutes": 60}, skipped=[]),
+            ev("scenario_author_start", issue=D2, attempt=1, provider="claude", model="opus", effort="medium", rule="default:scenario_author"),
+            ev("scenario_author_done", issue=D2, attempt=1, outcome="scenario", elapsed_s=20.0),
+            ev("route", issue=D2, role="implementer", attempt=1, rule="default:implementer", profile="delivery", budget={"minutes": 90},
+               skipped=[{"provider": "codex", "model": "gpt-6.2-sol", "reason": "not-logged-in"}], provider="claude", model="sonnet", effort="medium"),
+            ev("dispatch", issue=D2, attempt=1, base_sha=SHA, **route),
+            ev("executor_finished", issue=D2, attempt=1, ok=True, exit_code=0, elapsed_s=90.0, details={"total_cost_usd": 0.5},
+               output_tail="", **route),
+            ev("issue_finished", issue=D2, attempt=1, outcome="review", detail="", elapsed_s=90.0),
+            ev("repair_attempt", issue=D2, attempt=1, ordinal=1, limit=2, result="fixed", elapsed_s=30.0, provider="claude", model="opus",
+               effort="high", rule="diagnoser-escalate"),
+            ev("route_held", issue=D3, role="implementer", attempt=1, rule="default:implementer",
+               skipped=[{"provider": "codex", "model": "gpt-6.2-sol", "reason": "cli-missing"}], reason="no provider is available"),
+            ev("held", issue=D3, reasons=["no provider is available"]),
+            ev("run_end", "2026-12-10T08:05:00Z"))
+
+    def test_the_provider_and_model_of_every_routed_run_are_shown_per_issue(self):
+        text = render_markdown(build_ledger(self.routed()))
+        self.assertIn("| Issue | Outcome | Provider / model | Subagents |", text)
+        row = next(l for l in text.splitlines() if l.startswith(f"| {D2} "))
+        for part in ("implementer codex/gpt-6.2-sol (medium)", "diagnoser claude/opus (high)", "scenario_author claude/opus (medium)"):
+            self.assertIn(part, row)
+        self.assertIn(f"| {D3} | held | - |", text)
+
+    def test_the_routing_table_aggregates_by_role_provider_and_model(self):
+        text = render_markdown(build_ledger(self.routed()))
+        self.assertIn("## Routing", text)
+        self.assertIn("| implementer | codex | gpt-6.2-sol | 1 | 1 | 0 | 0 | 0 | 1m 30s | $0.5000 |", text)
+        self.assertIn("| diagnoser | claude | opus | 1 | 0 | 1 | 0 | 0 | 30s | unavailable |", text)
+        self.assertIn("| scenario_author | claude | opus | 1 | 0 | 0 | 0 | 0 | 20s | unavailable |", text)
+
+    def test_skipped_candidates_and_holds_are_listed_and_the_events_are_known(self):
+        led = build_ledger(self.routed())
+        text = render_markdown(led)
+        self.assertIn(f"- {D2} routing: implementer attempt 1 routed to claude/sonnet by default:implementer; skipped: codex/gpt-6.2-sol not-logged-in", text)
+        self.assertIn(f"- {D3} routing: implementer attempt 1 held by routing: no provider is available", text)
+        self.assertIn("route_held", L.KNOWN_EVENTS)
+        self.assertEqual(sorted(e["event"] for _, e in led.unknown), ["repair_attempt", "scenario_author_done", "scenario_author_start"])
+        self.assertEqual(led.repair_attempts, 1)
+
+    def test_a_run_without_routing_has_no_routing_column_or_table(self):
+        text = render_markdown(build_ledger(one_issue()))
+        self.assertNotIn("Provider / model", text)
+        self.assertNotIn("## Routing", text)
+
+
 if __name__ == "__main__":
     unittest.main()
