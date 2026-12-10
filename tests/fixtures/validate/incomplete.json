@@ -1,0 +1,54 @@
+{
+  "complete": false,
+  "fetched_at": "2026-12-10T12:00:00Z",
+  "items": [
+    {
+      "archived": false,
+      "blocked_by": [],
+      "body": "<!-- dark-factory:T01 -->\n## Outcome\n\nA is done.\n\n## Prerequisites\n\nNone. This issue can start immediately.\n\nNative blocked-by links are authoritative.\n\n## Acceptance and evidence\n\n- [ ] A is observable.\n- [ ] Record exact revisions, commands, actual results and limitations on this issue.\n",
+      "estimate": 1,
+      "forecast_finish": "2026-12-14",
+      "forecast_start": "2026-12-14",
+      "labels": [
+        "dark-factory",
+        "factory-tooling",
+        "kind: implementation"
+      ],
+      "number": 101,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DarkFactory",
+      "state": "OPEN",
+      "status": "Ready",
+      "title": "Fixture issue 101",
+      "workstream": "Project graph"
+    },
+    {
+      "archived": false,
+      "blocked_by": [
+        "GuicedEE/DarkFactory#101"
+      ],
+      "body": "<!-- dark-factory:T02 -->\n## Outcome\n\nB follows A.\n\n## Prerequisites\n\n- [T01: A](https://github.com/GuicedEE/DarkFactory/issues/101)\n\nNative blocked-by links are authoritative.\n\n## Acceptance and evidence\n\n- [ ] B is observable.\n",
+      "estimate": 2,
+      "forecast_finish": "2026-12-17",
+      "forecast_start": "2026-12-15",
+      "labels": [
+        "dark-factory",
+        "factory-tooling",
+        "kind: implementation"
+      ],
+      "number": 102,
+      "planned_finish": null,
+      "planned_start": null,
+      "priority": "P1",
+      "repo": "GuicedEE/DarkFactory",
+      "state": "OPEN",
+      "status": "Blocked",
+      "title": "Fixture issue 102",
+      "workstream": "Project graph"
+    }
+  ],
+  "owner": "GuicedEE",
+  "project": 13
+}
