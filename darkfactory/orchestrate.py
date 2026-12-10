@@ -45,6 +45,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Callable
 
+from darkfactory import router as rt
 from darkfactory import scenario as scen
 from darkfactory.executor import Executor, RunRequest, RunResult
 from darkfactory.ops import Ops
@@ -81,11 +82,19 @@ class Marker:
     issue: str
     attempt: int
     state: str                     # started | finished
-    outcome: str | None = None     # review | blocked | failed (finished only)
+    outcome: str | None = None     # review | blocked | failed (finished only); held when a routed run could not start
+    # Added by routing (DarkFactory#12, docs/routing.md): on a started marker of a routed run, else None.
+    role: str | None = None
+    provider: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    rule: str | None = None
 
 
-def format_marker(key: str, attempt: int, state: str, outcome: str | None = None) -> str:
+def format_marker(key: str, attempt: int, state: str, outcome: str | None = None, route: "rt.Route | None" = None) -> str:
     extra = f" outcome={outcome}" if outcome else ""
+    if route is not None and not route.held:
+        extra += rt.marker_attrs(route)
     return f"<!-- dark-factory:run issue={key} attempt={attempt} state={state}{extra} -->"
 
 
@@ -96,7 +105,8 @@ def parse_markers(comments: list[str], key: str) -> list[Marker]:
         for m in _MARKER.finditer(text):
             a = dict(_ATTR.findall(m.group(1)))
             if a.get("issue") == key and a.get("attempt", "").isdigit() and a.get("state") in ("started", "finished"):
-                out.append(Marker(key, int(a["attempt"]), a["state"], a.get("outcome")))
+                out.append(Marker(key, int(a["attempt"]), a["state"], a.get("outcome"), a.get("role"), a.get("provider"),
+                                  a.get("model"), a.get("effort"), a.get("rule")))
     return out
 
 
@@ -219,6 +229,7 @@ class Candidate:
     clone_url: str = ""
     brief: str = ""
     workdir: str = ""
+    route: "rt.Route | None" = None      # the routing decision for the implementer run (--routing); None without routing
 
     @property
     def key(self) -> str:
@@ -360,6 +371,7 @@ class RunReport:
     held: dict[str, list[str]] = field(default_factory=dict)   # Ready but not dispatchable (incomplete brief, repo busy)
     waiting: dict[str, str] = field(default_factory=dict)      # unfinished and not dispatched, with the reason
     authored: dict[str, str] = field(default_factory=dict)     # scenario-author runs: scenario | skip | failed
+    routes: dict[str, str] = field(default_factory=dict)       # with --routing: issue -> "provider/model" of its latest implementer run
 
     @property
     def exit_code(self) -> int:
@@ -373,7 +385,8 @@ class RunReport:
                 "outcomes": {k: vars(v) | {"verified": repr(v.verified) if v.verified is not None else None}
                              for k, v in self.outcomes.items()},
                 "promoted": self.promoted, "interrupted": self.interrupted, "foreign_in_progress": self.foreign,
-                "held": self.held, "waiting": self.waiting, "exit_code": self.exit_code}
+                "held": self.held, "waiting": self.waiting, "exit_code": self.exit_code} | (
+                    {"routes": self.routes} if self.routes else {})
 
 
 @dataclass
@@ -433,7 +446,8 @@ class Orchestrator:
                  log: Callable[[str], None] = lambda s: print(s, flush=True), show_briefs: bool = False,
                  repair_attempts: int = 0, checker: Callable[[VerifyContext], Verdict] | None = None,
                  repair_guard: Callable[[Target, str, str], GuardReport] | None = None,
-                 scenario_author: bool = True, scenario_author_attempts: int = scen.DEFAULT_ATTEMPTS):
+                 scenario_author: bool = True, scenario_author_attempts: int = scen.DEFAULT_ATTEMPTS,
+                 router: "rt.Router | None" = None):
         if max_parallel < 1:
             raise ValueError("max_parallel must be at least 1")
         if repair_attempts < 0:
@@ -447,6 +461,8 @@ class Orchestrator:
         self.repair_attempts, self.checker, self.repair_guard = repair_attempts, checker, repair_guard
         self.scenario_author, self.scenario_author_attempts = scenario_author, scenario_author_attempts
         self._author_failed: dict[str, str] = {}     # issues whose author run failed in this process: not run again
+        self.router = router                         # None: today's behaviour exactly (docs/routing.md is not in force)
+        self._author_routes: dict[str, tuple[Item, "rt.Route"]] = {}
         self.report = RunReport()
         self._clone_root = plan.clone_root or str(Path(tempfile.gettempdir()) / "darkfactory-clones")
         self._pass = 0
@@ -641,6 +657,11 @@ class Orchestrator:
     def _execute_author(self, run: scen.AuthorRun) -> RunResult:
         t0 = time.monotonic()
         try:
+            if self.router and run.key in self._author_routes:
+                it, first = self._author_routes[run.key]
+                result, final = self._route_run(run.request, it, "scenario_author", first)
+                self._author_routes[run.key] = (it, final)
+                return result
             return self.executor.run(run.request)
         except Exception as exc:   # an executor bug or environment failure, not a subagent outcome
             return RunResult(ok=False, error=f"executor error: {exc!r}", elapsed_s=time.monotonic() - t0)
@@ -649,6 +670,50 @@ class Orchestrator:
         self.report.held[key] = reasons
         self.log(f"  {key} held: " + "; ".join(reasons))
         self._event("held", issue=key, reasons=reasons)
+
+    # -- routing (DarkFactory#12, docs/routing.md). Everything below is inert without a router.
+    def _route(self, it: Item, role: str, *, attempt: int | None = None, fallback_from: str | None = None) -> "rt.Route":
+        """Route ``role`` for the issue from its comments (attempt number and independence history), and announce it:
+        a ``route`` event, or a ``route_held`` event when nothing can be used. ``attempt`` is fixed by a fallback within
+        one attempt, whose own marker has already been posted."""
+        comments = self._comments(it)
+        if attempt is None:
+            r = self.router.route_issue(it, role, comments)
+        else:
+            r = self.router.route(rt.IssueAttrs.from_item(it), role, attempt, rt.collect_runs(comments, it.key))
+        extra = {"fallback_from": fallback_from} if fallback_from else {}
+        if self.dry_run:
+            extra["dry_run"] = True
+        self._event("route_held" if r.held else "route", issue=it.key, **r.event_fields(), **extra)
+        self.log(f"  route {it.key} {role}: " + (f"HELD, {r.held_reason}" if r.held else r.why))
+        return r
+
+    def route_for(self, it: Item, role: str) -> "rt.Route":
+        """Route a role that runs outside the orchestrator's own dispatch (a model-backed verifier, DarkFactory#5): the same
+        decision, event and independence reading as for an implementer. Raises when no router is configured."""
+        if self.router is None:
+            raise RuntimeError("route_for needs a router (--routing)")
+        return self._route(it, role)
+
+    def _route_hold(self, key: str, r: "rt.Route") -> None:
+        """An issue no provider can take: reported held, left Ready, nothing written to the board, never failed."""
+        self.report.held[key] = [r.held_reason]
+        self._event("held", issue=key, reasons=[r.held_reason])
+
+    def _route_run(self, req: RunRequest, it: Item, role: str, first: "rt.Route") -> tuple[RunResult, "rt.Route"]:
+        """Run ``req`` on its route. A start failure that is the provider's (a model the account cannot use, no login)
+        re-routes within the same attempt, with a ``route`` marker on the issue saying where the attempt went."""
+        last = [first]
+
+        def decide() -> "rt.Route":
+            return self._route(it, role, attempt=first.attempt, fallback_from=last[0].label)
+
+        def fell_back(old: "rt.Route", new: "rt.Route") -> None:
+            last[0] = new
+            self.ops.comment(it.repo, it.number, f"{rt.format_route_marker(it.key, new, fallback_from=old.label)}\n"
+                             f"Dark Factory orchestrator: {old.label} could not start the {role} run; it continues on {new.label} "
+                             f"(rule {new.rule}, profile {new.profile}).")
+        return self.router.execute(self.executor, req, first, decide, fell_back)
 
     def _author_phase(self, chosen: list[Candidate]) -> list[Candidate]:
         """Run the scenario author for every chosen issue with neither a scenario nor a skip, before any implementer.
@@ -664,13 +729,23 @@ class Orchestrator:
         prepared: list[tuple[Candidate, scen.AuthorRun]] = []
         for c in need:
             try:
-                prepared.append((c, self._author_run(c)))
+                run = self._author_run(c)
             except Exception as exc:
                 self._hold(c.key, [f"cannot prepare the scenario author run: {exc}"])
+                continue
+            if self.router:
+                r = self._route(c.item, "scenario_author")
+                if r.held:
+                    self._route_hold(c.key, r)
+                    continue
+                run.request.route = r
+                self._author_routes[c.key] = (c.item, r)
+            prepared.append((c, run))
         dropped = {c.key for c in need} - {c.key for c, _ in prepared}
         if self.dry_run:
             for c, run in prepared:
-                self.log(f"  would run the scenario author for {c.key} first (attempt {run.attempt}) in {run.request.workdir}")
+                self.log(f"  would run the scenario author for {c.key} first (attempt {run.attempt}) in {run.request.workdir}"
+                         + (f" on {run.request.route.label}" if run.request.route else ""))
                 if self.show_briefs:
                     self.log(f"--- scenario author brief for {c.key} ---\n{run.request.brief}")
                 c.resolved["scenario"] = "<recorded by the scenario author before this run starts>"
@@ -678,11 +753,14 @@ class Orchestrator:
                     c.read_only_paths.append("factory/scenarios/**")
             return [c for c in chosen if c.key not in dropped]
         for c, run in prepared:
+            routed = run.request.route
             self.ops.comment(c.item.repo, c.item.number, f"{scen.format_author_marker(c.key, run.attempt, 'started')}\n"
+                             + (f"{rt.format_route_marker(c.key, routed)}\n" if routed else "") +
                              f"Dark Factory orchestrator started scenario author attempt {run.attempt} at {_now()} from base "
                              f"`{run.base_sha}` on `{run.branch}`: the issue has neither a scenario nor a recorded skip.")
             self._event("scenario_author_start", issue=c.key, attempt=run.attempt, base_sha=run.base_sha, branch=run.branch,
-                        scenario_dir=run.scenario_dir, allowed_paths=run.request.allowed_paths, workdir=run.request.workdir)
+                        scenario_dir=run.scenario_dir, allowed_paths=run.request.allowed_paths, workdir=run.request.workdir,
+                        **(routed.attrs() if routed else {}))
             self.log(f"  scenario author for {c.key} attempt {run.attempt}")
         results: dict[str, RunResult] = {}
         if prepared:
@@ -703,6 +781,18 @@ class Orchestrator:
         goahead: dict[str, Candidate] = {}
         for c, run in prepared:
             it, result = c.item, results[c.key]
+            final_route = self._author_routes.get(c.key, (None, None))[1] if self.router else None
+            if final_route is not None and final_route.held:
+                # the provider could not start it and no other candidate is usable: held, not failed, nothing recorded
+                self._event("scenario_author_done", issue=c.key, attempt=run.attempt, outcome="held", reason=final_route.held_reason,
+                            ok=result.ok, exit_code=result.exit_code, timed_out=result.timed_out, error=result.error,
+                            elapsed_s=round(result.elapsed_s, 2), base_sha=run.base_sha, head_sha=None, scenario_sha=None,
+                            skip_rule=None, details=result.details, clone_kept=result.clone_kept, output_tail=result.output[-500:])
+                self.ops.comment(it.repo, it.number, f"{scen.format_author_marker(c.key, run.attempt, 'finished', 'held')}\n"
+                                 f"Dark Factory orchestrator: scenario author attempt {run.attempt} could not start: "
+                                 f"{final_route.held_reason}. The issue stays Ready and is held; no implementer was started.")
+                self._route_hold(c.key, final_route)
+                continue
             comments = self._comments(it)
             tip, tip_error = None, ""
             try:
@@ -808,6 +898,21 @@ class Orchestrator:
                 clone_root_note="The orchestrator removes the clone after your run when it is clean and fully pushed, and keeps it otherwise; do not delete it yourself.")
         return ready
 
+    def _route_phase(self, ready: list[Candidate]) -> list[Candidate]:
+        """Route the implementer of every prepared issue (after the scenario author, so independence reads what it used).
+        An issue no provider can take is held: reported with every skip reason, left Ready, nothing written."""
+        if not self.router:
+            return ready
+        out: list[Candidate] = []
+        for c in ready:
+            r = self._route(c.item, "implementer")
+            if r.held:
+                self._route_hold(c.key, r)
+                continue
+            c.route = r
+            out.append(c)
+        return out
+
     def _blocker_status(self, key: str) -> str:
         return self._last_statuses.get(key) or "closed or off-board"
 
@@ -815,13 +920,13 @@ class Orchestrator:
         """Record the run on the board: marker first, then In Progress (a crash between the two leaves a Ready issue
         with a started marker, which is safe to dispatch again as the next attempt)."""
         it = c.item
-        self.ops.comment(it.repo, it.number, f"{format_marker(c.key, c.attempt, 'started')}\n"
+        self.ops.comment(it.repo, it.number, f"{format_marker(c.key, c.attempt, 'started', route=c.route)}\n"
                          f"Dark Factory orchestrator started attempt {c.attempt} at {_now()} "
                          f"from base `{c.base_sha}` on `{c.default_branch}`.")
         self.ops.set_status(it.repo, it.number, IN_PROGRESS)
         self._event("dispatch", issue=c.key, attempt=c.attempt, base_sha=c.base_sha, branch=c.default_branch,
-                    resume=c.resume, allowed_paths=c.allowed_paths)
-        self.log(f"  start {c.key} attempt {c.attempt}")
+                    resume=c.resume, allowed_paths=c.allowed_paths, **(c.route.attrs() if c.route else {}))
+        self.log(f"  start {c.key} attempt {c.attempt}" + (f" on {c.route.label}" if c.route else ""))
 
     def _execute(self, c: Candidate) -> RunResult:
         it = c.item
@@ -831,6 +936,9 @@ class Orchestrator:
                          read_only_paths=c.read_only_paths)
         t0 = time.monotonic()
         try:
+            if self.router and c.route is not None:
+                result, c.route = self._route_run(req, it, "implementer", c.route)
+                return result
             return self.executor.run(req)
         except Exception as exc:   # an executor bug or environment failure, not a subagent outcome
             return RunResult(ok=False, error=f"executor error: {exc!r}", elapsed_s=time.monotonic() - t0)
@@ -850,7 +958,12 @@ class Orchestrator:
         it = c.item
         self._event("executor_finished", issue=c.key, attempt=c.attempt, ok=result.ok, exit_code=result.exit_code,
                     timed_out=result.timed_out, error=result.error, elapsed_s=round(result.elapsed_s, 2),
-                    details=result.details, clone_kept=result.clone_kept, output_tail=result.output[-500:])
+                    details=result.details, clone_kept=result.clone_kept, output_tail=result.output[-500:],
+                    **(c.route.attrs() if c.route and not c.route.held else {}))
+        if c.route is not None and c.route.held:
+            return self._release(c, result)
+        if c.route is not None:
+            self.report.routes[c.key] = c.route.label
         snap = self._fetch()
         self._remember(snap)
         status = snap.by_key()[c.key].status
@@ -910,6 +1023,20 @@ class Orchestrator:
             self.ops.set_status(it.repo, it.number, BLOCKED)
             outcome = IssueOutcome(c.key, c.attempt, "failed", reason, result.elapsed_s)
         return self._record(c, outcome)
+
+    def _release(self, c: Candidate, result: RunResult) -> IssueOutcome:
+        """A routed run that could not start and has no other candidate to go to: back to Ready, held, not failed. The run
+        marker is closed with ``outcome=held``; the attempt number it used is not reused."""
+        it, reason = c.item, c.route.held_reason
+        self.ops.comment(it.repo, it.number, f"{format_marker(c.key, c.attempt, 'finished', 'held')}\n"
+                         f"Dark Factory orchestrator: attempt {c.attempt} could not start: {reason}. Nothing ran in the "
+                         "repository. The status is set back to Ready and the issue is held until a provider is available.")
+        self.ops.set_status(it.repo, it.number, READY)
+        self._event("issue_finished", issue=c.key, attempt=c.attempt, outcome="held", detail=reason,
+                    elapsed_s=round(result.elapsed_s, 2))
+        self._route_hold(c.key, c.route)
+        self.log(f"  {c.key} attempt {c.attempt}: held ({reason})")
+        return IssueOutcome(c.key, c.attempt, "held", reason, result.elapsed_s)
 
     # -- bounded repair (docs/repair.md)
     def _ctx(self, c: Candidate, result: RunResult) -> VerifyContext:
@@ -976,9 +1103,13 @@ class Orchestrator:
         it = c.item
         t = Target(c.key, it.repo, it.number, it.title, c.clone_url, c.default_branch, c.attempt, self.project, self.owner,
                    c.workdir, c.allowed_paths, c.read_only_paths)
+        routed = {}
+        if self.router:
+            routed = dict(route=lambda _t: self._route(it, "diagnoser"),
+                          runner=lambda req, r: self._route_run(req, it, "diagnoser", r))
         repairer = Repairer(self.ops, self.executor, limit=self.repair_attempts,
                             tip=lambda url: resolve_base(self.git, url)[1], guard=self.repair_guard,
-                            work_dir=str(Path(self._clone_root) / "repair-guard"), event=self._event, log=self.log)
+                            work_dir=str(Path(self._clone_root) / "repair-guard"), event=self._event, log=self.log, **routed)
         r = repairer.repair(t, failure, lambda: self._recheck(c, result), lambda info: self._repair_brief(c, info))
         if r.fixed:
             return IssueOutcome(c.key, c.attempt, "review", r.detail, result.elapsed_s, "pass")
@@ -1018,13 +1149,13 @@ class Orchestrator:
             self._event("deferred", issue=k, reasons=why)
             self.log(f"  {k} deferred to a later pass: " + "; ".join(why))
         chosen = self._author_phase(chosen)
-        chosen = self._prepare(chosen)
+        chosen = self._route_phase(self._prepare(chosen))
         if self.show_briefs:
             for c in chosen:
                 self.log(f"--- brief for {c.key} ---\n{c.brief}")
         if self.dry_run:
             for c in chosen:
-                self.log(f"  would start {c.key} attempt {c.attempt} in {c.workdir}")
+                self.log(f"  would start {c.key} attempt {c.attempt} in {c.workdir}" + (f" on {c.route.label}" if c.route else ""))
             return False
         if not chosen:
             return False
@@ -1156,8 +1287,11 @@ def main(argv: list[str] | None = None, *, ops: Ops | None = None, snapshot_fn: 
     ap.add_argument("--events", metavar="FILE", help="append every event as a JSON line (a stand-in ledger)")
     ap.add_argument("--snapshot", metavar="FILE", help="rehearse on a recorded snapshot with an in-memory board and --executor fake; nothing is written to GitHub")
     ap.add_argument("--executor", choices=["claude", "command", "fake"], default="claude")
+    ap.add_argument("--routing", metavar="FILE", help="routing policy JSON (docs/routing.md): route each issue and role to a provider, "
+                    "model and permission profile; without it every run uses --executor as before")
     ap.add_argument("--claude", metavar="CMD", help="claude executable (default: DARKFACTORY_CLAUDE or PATH)")
-    ap.add_argument("--model", help="claude model alias or name")
+    ap.add_argument("--codex", metavar="CMD", help="codex executable inside the launcher, with --routing (default: DARKFACTORY_CODEX or PATH)")
+    ap.add_argument("--model", help="claude model alias or name (not with --routing: name the model in the policy)")
     ap.add_argument("--max-budget-usd", type=float, default=5.0, help="claude spend cap per issue (default 5)")
     ap.add_argument("--timeout-minutes", type=float, default=90, help="per issue (default 90)")
     ap.add_argument("--tools", default="git,gh,python", help="comma list of allow-list profiles: git, gh, python, maven (default git,gh,python)")
@@ -1201,6 +1335,25 @@ def main(argv: list[str] | None = None, *, ops: Ops | None = None, snapshot_fn: 
             ops = ops or GhOps(args.owner, args.project)
             snapshot_fn = snapshot_fn or (lambda: fetch_snapshot(args.owner, args.project))
             git = run_git
+        router = None
+        if args.routing:
+            if args.model:
+                raise Refused("setup", "--model conflicts with --routing: name the model in the policy")
+            if args.executor == "command":
+                raise Refused("setup", "--routing needs the claude executor (the default) or a --snapshot rehearsal")
+            try:
+                policy = rt.load_policy(args.routing)
+            except rt.PolicyError as exc:
+                raise Refused("setup", str(exc)) from exc     # fail closed: a malformed policy never reaches a board
+            for w in policy.warnings:
+                print(f"warning: routing policy: {w}", file=sys.stderr)
+            if args.snapshot or executor is not None:
+                router = rt.Router(policy)              # a rehearsal or an injected executor has no CLIs to probe
+            else:
+                routed = rt.RoutedExecutor(policy, claude_cmd=args.claude, codex_cmd=args.codex, extra_allow=args.allow_rule,
+                                           keep_clones=args.keep_clones, log_dir=log_dir)
+                executor = routed
+                router = rt.Router(policy, rt.Availability(routed.health))
         if executor is None:
             from darkfactory.executor import ClaudeExecutor, CommandExecutor
             timeout_s = args.timeout_minutes * 60
@@ -1241,7 +1394,7 @@ def main(argv: list[str] | None = None, *, ops: Ops | None = None, snapshot_fn: 
                             resume_interrupted=args.resume_interrupted, accept_in_review=not args.strict_done,
                             profile=args.profile, verifier=verifier, on_event=emit, dry_run=args.dry_run,
                             log=(lambda s: print(s, file=sys.stderr, flush=True)) if args.json else out,
-                            show_briefs=args.show_briefs)
+                            show_briefs=args.show_briefs, router=router)
     except Refused as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

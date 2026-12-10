@@ -34,6 +34,7 @@ KNOWN_EVENTS = frozenset({
     "run_start", "validated", "pass_start", "promote", "dispatch", "held", "deferred", "interrupted",
     "foreign_in_progress", "executor_finished", "verified", "verify_error", "issue_finished", "pass_end",
     "refused", "run_end", "intervention",
+    "route", "route_held",         # DarkFactory#12: the routing decision and the hold, see docs/routing.md
 })
 
 # Event names (from other modules) that each count as ONE repair attempt of the issue in their ``issue`` field.
@@ -127,6 +128,22 @@ class Attempt:
     outcome: str | None = None             # display label from issue_finished, None when never reported
     detail: str = ""
     notes: list[str] = field(default_factory=list)
+    provider: str | None = None            # routing (DarkFactory#12): from the dispatch event, when the run was routed
+    model: str | None = None
+    effort: str | None = None
+    rule: str | None = None
+
+
+@dataclass
+class RoutedRun:
+    """One routed run of any role, for the per-issue provider and model column and the routing table."""
+    role: str                              # implementer | diagnoser | scenario_author
+    provider: str
+    model: str
+    effort: str | None = None
+    outcome: str | None = None             # implementer: the outcome label; diagnoser: fixed|failed|rejected; author: scenario|skip|failed|held
+    elapsed_s: float | None = None
+    cost_usd: float | None = None
 
 
 @dataclass
@@ -137,6 +154,8 @@ class IssueRecord:
     held_reasons: list[str] = field(default_factory=list)
     repairs: int = 0
     other_events: dict[str, int] = field(default_factory=dict)
+    side_runs: list[RoutedRun] = field(default_factory=list)       # diagnoser and scenario-author runs that carried a route
+    route_notes: list[str] = field(default_factory=list)           # skipped candidates and routing holds, from route events
 
     @property
     def dispatches(self) -> int:
@@ -145,6 +164,13 @@ class IssueRecord:
     @property
     def commits(self) -> list[str]:
         return _merge_shas([c for a in self.attempts for c in a.commits])
+
+    @property
+    def routed_runs(self) -> list[RoutedRun]:
+        """Every routed run on the issue: implementer attempts (from dispatch) first, then the diagnoser and author runs."""
+        own = [RoutedRun("implementer", a.provider, a.model or "default", a.effort, a.outcome, a.elapsed_s, a.cost_usd)
+               for a in self.attempts if a.dispatched and a.provider]
+        return own + self.side_runs
 
 
 @dataclass
@@ -319,6 +345,7 @@ def build_ledger(raw: bytes | str, project: int | None = None) -> Ledger:
     held_segment: dict[str, int] = {}
     foreign_seen: set[tuple[int, str]] = set()
     detected: list[Intervention] = []
+    author_started: dict[str, dict] = {}
     subagents = repairs = 0
     projects: list[int] = []
     first_ts: str | None = None
@@ -389,6 +416,8 @@ def build_ledger(raw: bytes | str, project: int | None = None) -> Ledger:
                 a.dispatched, a.dispatch_ts = True, ts
                 a.base_sha = _str(ev, "base_sha")
                 a.resume = ev.get("resume") is True
+                a.provider, a.model, a.effort, a.rule = (_str(ev, "provider"), _str(ev, "model"), _str(ev, "effort"),
+                                                         _str(ev, "rule"))
                 r.state = "interrupted"
         elif name == "executor_finished" and issue:
             a = attempt_for(issue, _int(ev, "attempt", 1))
@@ -446,6 +475,23 @@ def build_ledger(raw: bytes | str, project: int | None = None) -> Ledger:
                 if a.dispatched:
                     a.notes.append("verifier raised: " + _flat(ev.get("error", ""), 120))
                     break
+        elif name == "route" and issue:
+            skipped = ev.get("skipped")
+            if isinstance(skipped, list) and skipped:
+                what = ", ".join(f"{x.get('provider')}/{x.get('model') or 'default'} {x.get('reason')}" for x in skipped
+                                 if isinstance(x, dict))
+                rec(issue).route_notes.append(f"{ev.get('role')} attempt {ev.get('attempt')} routed to {ev.get('provider')}/"
+                                              f"{ev.get('model')} by {ev.get('rule')}; skipped: {_flat(what, 200)}")
+        elif name == "route_held" and issue:
+            rec(issue).route_notes.append(f"{ev.get('role')} attempt {ev.get('attempt')} held by routing: "
+                                          f"{_flat(ev.get('reason') or '', 300)}")
+        elif name == "scenario_author_start" and issue:
+            author_started[issue] = ev
+        elif name == "scenario_author_done" and issue:
+            st = author_started.pop(issue, {})
+            if _str(st, "provider") and _str(st, "model"):
+                rec(issue).side_runs.append(RoutedRun("scenario_author", st["provider"], st["model"], _str(st, "effort"),
+                                                      _str(ev, "outcome"), _num(ev.get("elapsed_s"))))
         elif name == "pass_start":
             seg.passes += 1
         elif name == "refused":
@@ -470,6 +516,9 @@ def build_ledger(raw: bytes | str, project: int | None = None) -> Ledger:
         if name in REPAIR_ATTEMPT_EVENTS and issue:
             repairs += 1
             rec(issue).repairs += 1
+            if _str(ev, "provider") and _str(ev, "model"):
+                rec(issue).side_runs.append(RoutedRun("diagnoser", ev["provider"], ev["model"], _str(ev, "effort"),
+                                                      _str(ev, "result"), _num(ev.get("elapsed_s"))))
 
     # detected unblock interventions are superseded by an explicit record for the same issue
     recorded_for: dict[str, int] = {}
@@ -595,6 +644,33 @@ def _issue_tokens(r: IssueRecord) -> str:
     return _partial(fmt_tokens(total), len(got), len(att))
 
 
+def _run_label(x: RoutedRun) -> str:
+    return f"{x.role} {x.provider}/{x.model}" + (f" ({x.effort})" if x.effort else "")
+
+
+def _routing_section(ledger: Ledger) -> list[str]:
+    """Runs by role, provider and model (docs/routing.md, Recording). Figures a provider does not report stay unavailable."""
+    groups: dict[tuple[str, str, str], list[RoutedRun]] = {}
+    for r in ledger.issues.values():
+        for x in r.routed_runs:
+            groups.setdefault((x.role, x.provider, x.model), []).append(x)
+    rows = []
+    for (role, prov, model), runs in sorted(groups.items()):
+        got = [x.elapsed_s for x in runs if x.elapsed_s is not None]
+        costs = [x.cost_usd for x in runs if x.cost_usd is not None]
+        count = lambda *names: sum(1 for x in runs if x.outcome in names)   # noqa: E731
+        rows.append([role, prov, model, len(runs), count("In Review", "Done"), count("fixed"), count("Blocked"),
+                     count("failed", "rejected"),
+                     _partial(fmt_duration(sum(got)), len(got), len(runs)) if got else UNAVAILABLE,
+                     _partial(fmt_cost(round(sum(costs), 6)), len(costs), len(runs)) if costs else UNAVAILABLE])
+    return (["## Routing", "",
+             "Runs by role, provider and model. In Review counts implementer attempts, Repaired counts diagnoser attempts that "
+             "fixed the failure, Failed includes rejected repairs. Cost is `unavailable` for a provider that does not report it "
+             "and is never estimated.", ""]
+            + _table(["Role", "Provider", "Model", "Runs", "In Review", "Repaired", "Blocked", "Failed", "Elapsed", "Cost"], rows)
+            + [""])
+
+
 def render_markdown(ledger: Ledger) -> str:
     L: list[str] = []
     routine, protected = ledger.intervention_counts()
@@ -642,10 +718,17 @@ def render_markdown(ledger: Ledger) -> str:
 
     L += ["## Issues", ""]
     rows = []
+    routed = any(r.routed_runs for r in ledger.issues.values())
     for r in ledger.issues.values():
-        rows.append([r.key, r.state, r.dispatches or "0", r.repairs, _issue_elapsed(r), _issue_tokens(r), _issue_cost(r),
-                     ", ".join(f"`{c[:12]}`" for c in r.commits) or "none reported"])
-    L += _table(["Issue", "Outcome", "Subagents", "Repairs", "Elapsed", "Tokens", "Cost", "Commits"], rows) if rows else ["No issue was attempted, held or interrupted."]
+        row = [r.key, r.state, r.dispatches or "0", r.repairs, _issue_elapsed(r), _issue_tokens(r), _issue_cost(r),
+               ", ".join(f"`{c[:12]}`" for c in r.commits) or "none reported"]
+        if routed:          # the column exists only for a run that used --routing, so earlier ledgers read the same
+            row.insert(2, "; ".join(_run_label(x) for x in r.routed_runs) or "-")
+        rows.append(row)
+    head = ["Issue", "Outcome", "Subagents", "Repairs", "Elapsed", "Tokens", "Cost", "Commits"]
+    if routed:
+        head.insert(2, "Provider / model")
+    L += _table(head, rows) if rows else ["No issue was attempted, held or interrupted."]
     L += [""]
     notes: list[str] = []
     for r in ledger.issues.values():
@@ -673,12 +756,16 @@ def render_markdown(ledger: Ledger) -> str:
                 notes.append(f"- {r.key} attempt {a.attempt}: " + "; ".join(bits))
         if r.state == "held" and r.held_reasons:
             notes.append(f"- {r.key} held: " + "; ".join(_flat(x, 160) for x in r.held_reasons))
+        for n in r.route_notes:
+            notes.append(f"- {r.key} routing: {n}")
         for k in sorted(r.other_events):
             what = "counted as repair attempt" if k in REPAIR_ATTEMPT_EVENTS else "preserved under Unknown event types"
             notes.append(f"- {r.key}: {r.other_events[k]} `{k}` event{'s' if r.other_events[k] != 1 else ''} ({what})")
     if notes:
         L += ["Notes", ""] + notes + [""]
 
+    if routed:
+        L += _routing_section(ledger)
     L += ["## Human interventions", ""]
     live = ledger.counted
     if live:

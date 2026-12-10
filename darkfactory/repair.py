@@ -95,8 +95,13 @@ _ATTR = re.compile(r"(\w+)=(\S+)")
 _FIELD = re.compile(r"\*\*(Diagnosed|Changed|Still failing):\*\*[ \t]*(.*)")
 
 
-def format_attempt_marker(key: str, attempt: int, run: int, *, result: str | None = None) -> str:
+def format_attempt_marker(key: str, attempt: int, run: int, *, result: str | None = None, route=None) -> str:
+    """``route`` (a ``darkfactory.router.Route``, DarkFactory#12) adds role, provider, model, effort and rule to the started
+    marker, which is what the routing independence rule reads later. Without it the marker is exactly as before."""
     tail = f"result={result}" if result else "state=started"
+    if route is not None and not result and not route.held:
+        from darkfactory.router import marker_attrs
+        tail += marker_attrs(route)
     return f"<!-- dark-factory:repair issue={key} attempt={attempt} run={run} {tail} -->"
 
 
@@ -629,13 +634,17 @@ class Repairer:
 
     def __init__(self, ops, executor: Executor, *, limit: int, tip: Callable[[str], str],
                  guard: Callable[[Target, str, str], GuardReport] | None = None, work_dir: str | None = None,
-                 event: EventFn | None = None, log: Callable[[str], None] = lambda s: None):
+                 event: EventFn | None = None, log: Callable[[str], None] = lambda s: None,
+                 route: Callable[[Target], object] | None = None, runner: Callable | None = None):
         if limit < 1:
             raise ValueError("limit must be at least 1")
         self.ops, self.executor, self.limit, self.tip = ops, executor, limit, tip
         self.work_dir, self.log = work_dir, log
         self._event = event or (lambda name, **kw: None)
         self._guard = guard
+        # Routing (docs/routing.md): ``route(target)`` returns the diagnoser's Route for the next attempt and ``runner(request,
+        # route)`` runs it, returning (result, final route). Both None: the executor is used directly, as before.
+        self._route, self._runner = route, runner
 
     def guard(self, t: Target, pre: str, post: str) -> GuardReport:
         if self._guard:
@@ -661,7 +670,13 @@ class Repairer:
                 pre = self.tip(t.clone_url)
             except Exception as exc:
                 return self._escalate(t, done, current, "error", f"the default branch revision could not be read before attempt {k}: {exc}")
-            rec, verdict, stop = self._attempt(t, k, len(done) + 1, current, list(done), pre, recheck, make_brief)
+            routed = None
+            if self._route is not None:
+                routed = self._route(t)
+                if routed.held:       # held, not failed: no attempt is spent, the maintainer returns the issue to Ready later
+                    return self._escalate(t, done, current, "error",
+                                          f"no provider is available for the diagnoser, so no repair attempt was started: {routed.held_reason}")
+            rec, verdict, stop = self._attempt(t, k, len(done) + 1, current, list(done), pre, recheck, make_brief, routed)
             done.append(rec)
             if rec.result == "fixed":
                 self.ops.set_status(t.repo, t.number, IN_REVIEW)
@@ -674,13 +689,14 @@ class Repairer:
 
     # -- one attempt
     def _attempt(self, t: Target, k: int, ordinal: int, failure: Verdict, previous: list[AttemptRecord], pre: str,
-                 recheck, make_brief) -> tuple[AttemptRecord, Verdict | None, str | None]:
+                 recheck, make_brief, route=None) -> tuple[AttemptRecord, Verdict | None, str | None]:
         rec = AttemptRecord(k, t.run_attempt)
-        self.ops.comment(t.repo, t.number, f"{format_attempt_marker(t.key, k, t.run_attempt)}\n"
+        self.ops.comment(t.repo, t.number, f"{format_attempt_marker(t.key, k, t.run_attempt, route=route)}\n"
                          f"Dark Factory repair attempt {ordinal} of {self.limit} started at {_now()} from `{pre}` "
-                         f"on `{t.default_branch}`. The failing gate was the {failure.source} ({failure.outcome}).")
+                         f"on `{t.default_branch}`. The failing gate was the {failure.source} ({failure.outcome})."
+                         + (f" Diagnoser: {route.label} (rule {route.rule})." if route is not None else ""))
         self._event("repair_start", issue=t.key, attempt=k, ordinal=ordinal, limit=self.limit, base_sha=pre,
-                    source=failure.source)
+                    source=failure.source, **(route.attrs() if route is not None else {}))
         workdir = f"{t.workdir}-r{k}"
         brief = make_brief(BriefInfo(k, ordinal, self.limit, failure, previous, pre, workdir))
         req = RunRequest(key=t.key, repo=t.repo, number=t.number, title=t.title, attempt=t.run_attempt, brief=brief,
@@ -689,9 +705,23 @@ class Repairer:
                          read_only_paths=t.read_only_paths, env={"DARKFACTORY_REPAIR_ATTEMPT": str(k)})
         t0 = time.monotonic()
         try:
-            result = self.executor.run(req)
+            if route is not None and self._runner is not None:
+                result, route = self._runner(req, route)
+            else:
+                req.route = route
+                result = self.executor.run(req)
         except Exception as exc:   # an executor bug: the attempt counts, the orchestrator carries on
             result = RunResult(ok=False, error=f"executor error: {exc!r}", elapsed_s=time.monotonic() - t0)
+        if route is not None and route.held:
+            # the provider could not start the diagnoser and nothing else is usable: held, never a failed run
+            rec.diagnosed = one_line("the diagnoser could not start: " + route.held_reason, 300)
+            rec.result, rec.still_failing = "failed", one_line(route.held_reason, 400)
+            self.ops.comment(t.repo, t.number, self._attempt_comment(t, rec, ordinal, pre, None, None, result, None))
+            self._event("repair_attempt", issue=t.key, attempt=k, ordinal=ordinal, limit=self.limit, result=rec.result,
+                        base_sha=pre, head_sha=None, files=[], violations=[], elapsed_s=round(result.elapsed_s, 2),
+                        detail=rec.still_failing)
+            self.log(f"  repair {t.key} attempt {k} ({ordinal} of {self.limit}): held, no provider")
+            return rec, None, "error"
         report = parse_report(result.output)
         rec.diagnosed = one_line(report.get("diagnosis", ""), 500)
         rec.changed = one_line(report.get("changed", ""), 500)
@@ -734,7 +764,7 @@ class Repairer:
         self._event("repair_attempt", issue=t.key, attempt=k, ordinal=ordinal, limit=self.limit, result=rec.result,
                     base_sha=pre, head_sha=post, files=guard.files if guard else [],
                     violations=[v.kind for v in guard.violations] if guard else [], elapsed_s=round(result.elapsed_s, 2),
-                    detail=rec.still_failing)
+                    detail=rec.still_failing, **(route.attrs() if route is not None else {}))
         self.log(f"  repair {t.key} attempt {k} ({ordinal} of {self.limit}): {rec.result}")
         return rec, verdict, stop
 
