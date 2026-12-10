@@ -55,6 +55,13 @@ class RunRequest:
     read_only_paths: list[str] = field(default_factory=list)   # e.g. factory/scenarios/**; never writable
     env: dict[str, str] = field(default_factory=dict)
     route: object | None = None   # the routing decision (darkfactory.router.Route) when --routing is in force; else None
+    # Delivery by the executor (DarkFactory#19, darkfactory/delivery.py). A subagent that cannot write .git (the Codex
+    # workspace-write sandbox) is briefed with ``executor_brief`` instead of ``brief``: it edits files and never runs git
+    # commit or git push, and the executor commits the allowed files with ``commit_message`` and ``co_author`` after it exits.
+    # The Claude executor ignores all three: its subagent commits and pushes itself from ``brief``.
+    executor_brief: str = ""
+    commit_message: str = ""
+    co_author: str = ""
 
 
 @dataclass

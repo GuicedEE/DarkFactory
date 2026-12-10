@@ -22,6 +22,14 @@ Result mapping follows :class:`~darkfactory.executor.ClaudeExecutor`: ``ok`` is 
 out"; the board decides the outcome. A start failure that happened before any tool call (a model the account cannot use,
 no login) is recorded in ``details["unavailable"]`` so a router treats it as provider unavailability, not a spent attempt.
 
+Delivery (DarkFactory#19): the ``workspace-write`` sandbox keeps ``.git`` read-only, so a Codex subagent cannot commit or push.
+When the request carries a commit message (and the sandbox is ``workspace-write``) the subagent is briefed with
+``request.executor_brief`` (edit files, run checks, never ``git commit`` or ``git push``) and, after it exits 0, a trusted step
+outside the sandbox (:func:`darkfactory.delivery.deliver`) commits exactly the changed files that are inside the allowed paths,
+rebases, pushes without force and verifies the commit on the remote. The outcome is ``details["delivery"]`` and, for a pushed
+commit, ``details["head_sha"]``. A file outside the allowed paths, in a read-only path or with a secret-looking name makes the
+result not ok, with the files named in ``error``, and the clone is kept. No file changes means no commit.
+
 Python 3.11+, standard library only.
 """
 from __future__ import annotations
@@ -32,6 +40,7 @@ import shutil
 import subprocess
 import time
 
+from darkfactory import delivery as dlv
 from darkfactory.executor import (ExecutorError, RunRequest, RunResult, _Procs, _rmtree, assert_no_bypass,
                                   finish_clone, prepare_clone, subagent_env, tail)
 
@@ -165,7 +174,7 @@ class CodexExecutor:
     def __init__(self, codex_cmd: list[str] | str | None = None, *, launcher: list[str] = (), sandbox: str = "read-only",
                  network_access: bool = False, model: str | None = None, effort: str | None = None,
                  timeout_s: float = 90 * 60, keep_clones: bool = False, log_dir: str | None = None, clone: bool = True,
-                 skip_git_repo_check: bool = False, extra_args: list[str] = ()):
+                 skip_git_repo_check: bool = False, extra_args: list[str] = (), deliver: bool = True):
         if codex_cmd is None:
             found = os.environ.get("DARKFACTORY_CODEX") or ("codex" if launcher else shutil.which("codex"))
             codex_cmd = [found] if found else []
@@ -174,6 +183,7 @@ class CodexExecutor:
         self.sandbox, self.network_access, self.model, self.effort = sandbox, bool(network_access), model, effort
         self.timeout_s, self.keep_clones, self.log_dir, self.clone = timeout_s, keep_clones, log_dir, clone
         self.skip_git_repo_check, self.extra_args = skip_git_repo_check, list(extra_args)
+        self.deliver = bool(deliver)
         self._procs = _Procs()
         # validate eagerly: a bypass in the launcher, the arguments or the options never gets as far as a run
         _check_options(sandbox, self.network_access, model, effort)
@@ -231,6 +241,11 @@ class CodexExecutor:
             fh.write(text)
         return path
 
+    def delivers(self, req: RunRequest) -> bool:
+        """True when the executor, not the subagent, commits and pushes this run (the request asks for it and the sandbox is
+        the one whose ``.git`` is read-only)."""
+        return bool(self.deliver and self.clone and self.sandbox == "workspace-write" and req.commit_message)
+
     def run(self, req: RunRequest) -> RunResult:
         t0 = time.monotonic()
         details: dict = {"provider": "codex", "sandbox": self.sandbox, "network_access": self.network_access,
@@ -243,11 +258,15 @@ class CodexExecutor:
         except ExecutorError as exc:
             return RunResult(ok=False, error=str(exc), elapsed_s=time.monotonic() - t0, details=details)
         details["command"] = " ".join(self.argv())
-        details["brief_log"] = self._log(req, "brief.md", req.brief)
+        delivering = self.delivers(req)
+        brief = req.executor_brief if (delivering and req.executor_brief) else req.brief
+        details["brief_log"] = self._log(req, "brief.md", brief)
+        if delivering:
+            details["delivery_by"] = "executor"
         env = subagent_env(req.env)
         cwd = req.workdir if (self.clone or os.path.isdir(req.workdir)) else None
         try:
-            code, out, err, timed_out = self._procs.run(argv, cwd=cwd, env=env, stdin=req.brief, timeout=self.timeout_s)
+            code, out, err, timed_out = self._procs.run(argv, cwd=cwd, env=env, stdin=brief, timeout=self.timeout_s)
         except OSError as exc:
             return RunResult(ok=False, error=f"could not start codex: {exc}", elapsed_s=time.monotonic() - t0, details=details,
                              clone_kept=req.workdir if os.path.isdir(req.workdir) and self.clone else None)
@@ -269,12 +288,24 @@ class CodexExecutor:
                 # a limit can be hit after tools have run, so the run stays an ordinary failed one; a router still
                 # stops offering this provider for the rest of the run
                 details["provider_limit"] = {"reason": "quota-exhausted", "detail": tail(_first_line(text, _QUOTA), 300)}
+        error = None
+        if ok and delivering:
+            d = dlv.deliver(workdir=req.workdir, branch=req.default_branch, allowed_paths=req.allowed_paths,
+                            read_only_paths=req.read_only_paths, message=req.commit_message, co_author=req.co_author,
+                            env=subagent_env(req.env))
+            details["delivery"] = d.to_dict()
+            if d.head_sha:
+                details["head_sha"] = d.head_sha
+            if not d.ok:
+                ok, error = False, f"delivery {d.status}: {d.reason}"
         kept, why = (None, "no clone") if not self.clone else finish_clone(req, ok, self.keep_clones)
         if details.get("unavailable") and self.clone and kept:
             _rmtree(kept)
             kept, why = None, "removed (the run could not start, nothing ran in it)"
+        if error and kept:
+            why = f"kept: {error[:200]}"
         details["clone"] = why
-        return RunResult(ok=ok, exit_code=code, timed_out=timed_out, output=tail((out or "").strip() or err),
+        return RunResult(ok=ok, exit_code=code, timed_out=timed_out, output=tail((out or "").strip() or err), error=error,
                          elapsed_s=time.monotonic() - t0, details=details, clone_kept=kept)
 
     def abort(self) -> None:

@@ -5,6 +5,8 @@ fail, ``STUB_HELP=old`` drops the flags the executor needs). ``exec`` records it
 whether CODEX_API_KEY was visible to the file named by STUB_OUT, then acts according to STUB_MODE:
 
 ok (print a final message) | exit1 | model_refused | quota | not_logged_in | sleep | push (commit a file and push it)
+| edit (DarkFactory#19: edit the files named by STUB_FILES, a JSON object of path -> text, null deleting the file, "{sdir}"
+  standing for DARKFACTORY_SCENARIO_DIR; it never runs git, like a Codex subagent in the workspace-write sandbox)
 """
 import json
 import os
@@ -69,6 +71,16 @@ def main() -> int:
     if mode == "not_logged_in":
         print("Not logged in. Please run `codex login`.", file=sys.stderr)
         return 1
+    if mode == "edit":
+        sdir = os.environ.get("DARKFACTORY_SCENARIO_DIR", "")
+        for path, text in json.loads(os.environ.get("STUB_FILES", "{}")).items():
+            path = path.replace("{sdir}", sdir)
+            if text is None:
+                os.remove(path)
+                continue
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text.replace("{sdir}", sdir))
     if mode == "push":
         os.makedirs("notes", exist_ok=True)
         with open("notes/hello.txt", "w", encoding="utf-8") as fh:
