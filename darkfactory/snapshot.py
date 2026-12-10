@@ -11,7 +11,11 @@ JSON shape (``Snapshot.to_json`` / ``Snapshot.from_json``)::
                 "priority": "P1", "workstream": "Verification", "estimate": 1,
                 "forecast_start": "2026-12-14", "forecast_finish": "2026-12-14",
                 "planned_start": null, "planned_finish": null,
-                "blocked_by": ["GuicedEE/DevelopmentSuite#286"], "body": "..."}]}
+                "blocked_by": ["GuicedEE/DevelopmentSuite#286"],
+                "blocker_states": {"GuicedEE/DevelopmentSuite#286": "CLOSED"}, "body": "..."}]}
+
+``blocker_states`` (optional, defaults to empty) records the issue state of every blocker, including blockers that
+are not on the board, so consumers can tell a satisfied (closed) off-board blocker from an open one.
 
 ``complete`` is false when any page, blocker or item could not be read. Consumers must refuse to act on an
 incomplete snapshot.
@@ -40,6 +44,7 @@ class Item:
     planned_finish: str | None = None
     blocked_by: list[str] = field(default_factory=list)   # "owner/repo#number"
     body: str = ""
+    blocker_states: dict[str, str] = field(default_factory=dict)   # "owner/repo#number" -> OPEN or CLOSED, for every blocker
 
     @property
     def key(self) -> str:
