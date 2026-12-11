@@ -19,7 +19,9 @@ What is here:
   account cannot use, a quota limit), kept for the rest of the run.
 * The recorded history the independence rule reads: run, repair and route markers on the issue's comments.
 * :class:`RoutedExecutor`: an :class:`~darkfactory.executor.Executor` that runs a request on the executor its
-  ``request.route`` names (``claude`` or ``codex``), with the route's permission profile, model, effort and budget.
+  ``request.route`` names (``claude``, ``codex`` or ``freehand``), with the route's permission profile, model, effort and
+  budget. ``freehand`` (DarkFactory#22, docs/freehand.md) is the optional, unapproved-by-default executor for the implementer
+  role: it has no sandbox of its own and only runs where the runner is the sandbox.
 
 Python 3.11+, standard library only. Nothing here reads a credential.
 """
@@ -42,13 +44,16 @@ from darkfactory.usage import Price, parse_pricing
 ROLES = ("implementer", "scenario_author", "verifier", "diagnoser")
 CHECKING_SIDE = frozenset({"scenario_author", "verifier"})
 DOING_SIDE = frozenset({"implementer", "diagnoser"})
-CLIS = ("claude", "codex")
+CLIS = ("claude", "codex", "freehand")
 SKIP_REASONS = ("provider-disabled", "no-permission-profile", "profile-not-approved", "cli-missing", "not-logged-in",
-                "model-not-accessible", "quota-exhausted", "independence-model", "independence-provider")
+                "model-not-accessible", "quota-exhausted", "independence-model", "independence-provider",
+                "runner-refused", "version-mismatch")
+FREEHAND_ROLES = frozenset({"implementer"})    # the only role Freehand may be routed to (docs/freehand.md)
 DEFAULT_USD = 5.0     # the claude spend cap when a route names no usd budget
 
 _TOP = {"version", "description", "providers", "permission_profiles", "independence", "defaults", "rules", "pricing"}
 _PROVIDER = {"cli", "login", "enabled", "launcher"}
+_PROVIDER_FREEHAND = {"api", "version", "sha256", "last_qualified"}     # DarkFactory#22: only for cli "freehand"
 _INDEPENDENCE = {"require", "prefer_different_provider"}
 _RULE = {"id", "match", "route", "note"}
 _MATCH = {"role", "labels_any", "labels_all", "labels_none", "kind", "repo", "workstream", "estimate_min", "estimate_max",
@@ -57,7 +62,13 @@ _ROUTE = {"profile", "budget", "candidates"}
 _CANDIDATE = {"provider", "model", "effort", "note"}
 _ENTRY_COMMON = {"approved", "note"}
 _ENTRY = {"claude": _ENTRY_COMMON | {"permission_mode", "tool_profiles"},
-          "codex": _ENTRY_COMMON | {"sandbox", "approval_policy", "network_access"}}
+          "codex": _ENTRY_COMMON | {"sandbox", "approval_policy", "network_access"},
+          "freehand": _ENTRY_COMMON | {"isolation"}}
+FREEHAND_ISOLATION = "ephemeral-github-hosted-runner"     # the one isolation a freehand profile entry may state
+_VERSION = re.compile(r"^\d+\.\d+\.\d+$")
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+FREEHAND_APIS = {"openai-responses": True, "anthropic": False}    # api -> qualified (docs/freehand.md)
 _SECRET_WORDS = ("key", "token", "secret", "password", "credential")
 _BYPASS_KEY = ("bypass", "skip-permissions", "danger", "yolo")
 _BYPASS_VALUE = ("dangerously", "danger-full-access", "bypasspermissions", "--yolo", "full-auto")
@@ -79,6 +90,17 @@ class Provider:
     cli: str
     enabled: bool = True
     launcher: tuple[str, ...] = ()
+    # DarkFactory#22, cli "freehand" only: the model API Freehand talks to, the exact pinned release, the SHA-256 of its wheel
+    # and the date the pin was last qualified live (None: never).
+    api: str | None = None
+    version: str | None = None
+    sha256: str | None = None
+    last_qualified: str | None = None
+
+    @property
+    def qualified(self) -> bool:
+        """Freehand with the OpenAI Responses API is the one combination that is qualified; every other api is not."""
+        return self.cli != "freehand" or FREEHAND_APIS.get(self.api or "", False)
 
 
 @dataclass(frozen=True)
@@ -260,6 +282,10 @@ def _check_profiles(raw, providers: dict, problems: list[str]) -> dict:
                     problems.append(f"{w}: tool_profiles must be a list drawn from {sorted(TOOL_PROFILES)}")
                 elif any(t not in TOOL_PROFILES for t in tp):
                     problems.append(f"{w}: tool_profiles has unknown entries; available: {sorted(TOOL_PROFILES)}")
+            elif cli == "freehand":
+                if e.get("isolation") != FREEHAND_ISOLATION:
+                    problems.append(f"{w}: isolation must be {FREEHAND_ISOLATION!r}: Freehand has no sandbox and no approval "
+                                    "prompt, so the entry states that the runner is the sandbox (docs/freehand.md)")
             else:
                 if e.get("sandbox") not in ("read-only", "workspace-write"):
                     problems.append(f"{w}: sandbox must be 'read-only' or 'workspace-write'")
@@ -271,6 +297,33 @@ def _check_profiles(raw, providers: dict, problems: list[str]) -> dict:
                     problems.append(f"{w}: network_access is only meaningful with the workspace-write sandbox")
             out[pname][prov] = e
     return out
+
+
+def _check_freehand_provider(p: dict, w: str, problems: list[str], warnings: list[str]):
+    """The pin and the qualification facts of a ``freehand`` provider (DarkFactory#22). The version must be exact and the
+    wheel's SHA-256 must be stated: Freehand is alpha, has no provenance attestations, and a range or ``latest`` would let the
+    code that runs change without a decision. Returns (api, version, sha256, last_qualified)."""
+    api = p.get("api", "openai-responses")
+    if api not in FREEHAND_APIS:
+        problems.append(f"{w}: api must be one of {', '.join(FREEHAND_APIS)} (openai-chat needs an address and key of its own and is not supported)")
+    elif not FREEHAND_APIS[api]:
+        warnings.append(f"{w}: api {api!r} is not qualified: the only tested combination is Freehand with OpenAI (Codex family) "
+                        "models through the organisation key (docs/freehand.md)")
+    version = p.get("version")
+    if not (isinstance(version, str) and _VERSION.match(version)):
+        problems.append(f"{w}: version must be one exact release such as 0.1.5 (not latest, a range or a pre-release): the package is alpha "
+                        "and its code must not change without a decision")
+        version = None
+    sha256 = p.get("sha256")
+    if not (isinstance(sha256, str) and _SHA256.match(sha256)):
+        problems.append(f"{w}: sha256 must be the 64 lower-case hex digits of the pinned wheel (the package has no provenance "
+                        "attestations, so the install is checked against a hash)")
+        sha256 = None
+    qualified_on = p.get("last_qualified")
+    if qualified_on is not None and not (isinstance(qualified_on, str) and _DATE.match(qualified_on)):
+        problems.append(f"{w}: last_qualified must be a date such as 2026-12-11, or null when this pin was never qualified live")
+        qualified_on = None
+    return api if api in FREEHAND_APIS else None, version, sha256, qualified_on
 
 
 def validate_policy(d, source: str = "routing policy") -> Policy:
@@ -293,11 +346,15 @@ def validate_policy(d, source: str = "routing policy") -> Policy:
         if not isinstance(p, dict):
             problems.append(f"{w} must be an object")
             continue
-        _unknown(p, _PROVIDER, w, problems)
+        _unknown(p, _PROVIDER | (_PROVIDER_FREEHAND if p.get("cli") == "freehand" else set()), w, problems)
         if p.get("cli") not in CLIS:
             problems.append(f"{w}: cli must be one of {', '.join(CLIS)} (an unknown provider is refused)")
             continue
-        if p.get("login") != "cli-login":
+        if p["cli"] == "freehand":
+            if p.get("login") != "actions-secret":
+                problems.append(f"{w}: login must be 'actions-secret' (Freehand has no login of its own here: the executor hands "
+                                "it the organisation's model key from the environment of the run; a policy carries no secret)")
+        elif p.get("login") != "cli-login":
             problems.append(f"{w}: login must be 'cli-login' (the CLI's own stored login; a policy carries no secret)")
         if "enabled" in p and not isinstance(p["enabled"], bool):
             problems.append(f"{w}: enabled must be true or false")
@@ -311,7 +368,11 @@ def validate_policy(d, source: str = "routing policy") -> Policy:
             assert_no_bypass(list(launcher))
         except ExecutorError as exc:
             problems.append(f"{w}: launcher: {exc}")
-        providers[name] = Provider(name, p["cli"], p.get("enabled", True) is not False, tuple(launcher))
+        api = version = sha256 = qualified_on = None
+        if p["cli"] == "freehand":
+            api, version, sha256, qualified_on = _check_freehand_provider(p, w, problems, warnings)
+        providers[name] = Provider(name, p["cli"], p.get("enabled", True) is not False, tuple(launcher), api, version, sha256,
+                                   qualified_on)
     profiles = _check_profiles(d.get("permission_profiles"), providers, problems)
     ind = d.get("independence")
     require, prefer = "model", False
@@ -364,6 +425,12 @@ def validate_policy(d, source: str = "routing policy") -> Policy:
         spec = _check_route(r.get("route"), w, providers, profiles, problems, warnings)
         if spec and isinstance(r.get("match"), dict):
             rules.append(Rule(rid, dict(r["match"]), spec, r.get("note", "")))
+    for where, role, spec in [(f"defaults.{r}", r, sp) for r, sp in defaults.items()] + \
+            [(f"rule {ru.id}", ru.match.get("role"), ru.route) for ru in rules]:
+        for cand in spec.candidates:
+            if providers[cand.provider].cli == "freehand" and role not in FREEHAND_ROLES:
+                problems.append(f"{where}: candidate {cand.label} routes the {role} role to Freehand; it may only run the "
+                                f"{', '.join(sorted(FREEHAND_ROLES))} role (it has no sandbox, and only the trusted delivery step may touch git)")
     currency, pricing = parse_pricing(d.get("pricing"), set(providers), problems)
     if problems:
         raise PolicyError(problems, source)
@@ -590,6 +657,7 @@ class Route:
     skipped: list[Skip] = field(default_factory=list)
     why: str = ""
     held_reason: str = ""
+    executor_version: str | None = None      # DarkFactory#22: the pinned release of a Freehand route, recorded in the run marker
 
     @property
     def held(self) -> bool:
@@ -617,6 +685,8 @@ class Route:
         else:
             d.update(provider=self.provider, model=self.model_name, effort=self.effort, profile=self.profile,
                      budget=self.budget(), why=self.why)
+            if self.executor_version:
+                d["executor_version"] = self.executor_version
         return d
 
     def attrs(self) -> dict:
@@ -625,6 +695,8 @@ class Route:
         if self.effort:
             d["effort"] = self.effort
         d["rule"] = self.rule
+        if self.executor_version:
+            d["executor_version"] = self.executor_version
         return d
 
 
@@ -633,7 +705,10 @@ def marker_attrs(route: Route) -> str:
     out = f" role={token(route.role)} provider={token(route.provider)} model={token(route.model_name)}"
     if route.effort:
         out += f" effort={token(route.effort)}"
-    return out + f" rule={token(route.rule)}"
+    out += f" rule={token(route.rule)}"
+    if route.executor_version:
+        out += f" executor_version={token(route.executor_version)}"
+    return out
 
 
 def format_route_marker(key: str, route: Route, *, fallback_from: str | None = None) -> str:
@@ -747,6 +822,8 @@ def route(policy: Policy, attrs: IssueAttrs, role: str, attempt: int, availabili
             continue
         base.provider, base.model, base.effort = cand.provider, cand.model, cand.effort
         base.permission, base.launcher = dict(entry), prov.launcher
+        if prov.cli == "freehand":
+            base.executor_version = prov.version
         n = len(base.skipped)
         base.why = (f"{where} matched first; chose {cand.label}"
                     + (f" at effort {cand.effort}" if cand.effort else "") + f" under profile {spec.profile}"
@@ -818,15 +895,16 @@ class RoutedExecutor:
     ``claude`` routes become a :class:`~darkfactory.executor.ClaudeExecutor` with the route's model, tool profiles (an empty
     list is read-only: Read, Glob and Grep) and spend cap; ``codex`` routes become a
     :class:`~darkfactory.codex_executor.CodexExecutor` with the profile's sandbox and network setting, the provider's
-    launcher prefix and the route's model and effort. The time cap is the route's ``budget.minutes`` for both. An entry that
+    launcher prefix and the route's model and effort; ``freehand`` routes become a
+    :class:`~darkfactory.freehand_executor.FreehandExecutor` at the policy's pinned version. The time cap is the route's ``budget.minutes`` for both. An entry that
     is not ``approved`` is refused here as well as in the router. ``preflight`` checks nothing per provider: provider
     health goes through :meth:`health` into the router's :class:`Availability`."""
 
     def __init__(self, policy: Policy, *, claude_cmd: list[str] | str | None = None, codex_cmd: list[str] | str | None = None,
                  extra_allow: list[str] = (), keep_clones: bool = False, log_dir: str | None = None,
                  factories: dict[str, Callable[[Route, RunRequest], Executor]] | None = None, clone: bool = True,
-                 skip_git_repo_check: bool = False):
-        self.policy, self.claude_cmd, self.codex_cmd = policy, claude_cmd, codex_cmd
+                 skip_git_repo_check: bool = False, freehand_cmd: list[str] | str | None = None):
+        self.policy, self.claude_cmd, self.codex_cmd, self.freehand_cmd = policy, claude_cmd, codex_cmd, freehand_cmd
         self.extra_allow, self.keep_clones, self.log_dir, self.clone = list(extra_allow), keep_clones, log_dir, clone
         self.skip_git_repo_check = skip_git_repo_check
         self.factories = dict(factories or {})
@@ -845,6 +923,12 @@ class RoutedExecutor:
             return ClaudeExecutor(self.claude_cmd, profiles=tools, extra_allow=self.extra_allow if tools else (),
                                   model=route.model, max_budget_usd=route.budget_usd or DEFAULT_USD, timeout_s=seconds,
                                   keep_clones=self.keep_clones, log_dir=self.log_dir, clone=self.clone, read_only=not tools)
+        if cli == "freehand":
+            from darkfactory.freehand_executor import FreehandExecutor
+            prov = self.policy.providers[route.provider]
+            return FreehandExecutor(self.freehand_cmd, version=prov.version, api=prov.api or "openai-responses",
+                                    model=route.model, effort=route.effort, timeout_s=seconds, keep_clones=self.keep_clones,
+                                    log_dir=self.log_dir, clone=self.clone)
         from darkfactory.codex_executor import CodexExecutor
         p = route.permission
         return CodexExecutor(self.codex_cmd, launcher=list(route.launcher), sandbox=p["sandbox"],
@@ -861,6 +945,10 @@ class RoutedExecutor:
         if cli == "claude":
             problems = ClaudeExecutor(self.claude_cmd).preflight()
             return ("cli-missing", "; ".join(problems)) if problems else None
+        if cli == "freehand":
+            from darkfactory.freehand_executor import FreehandExecutor
+            prov = self.policy.providers[provider]
+            return FreehandExecutor(self.freehand_cmd, version=prov.version, api=prov.api or "openai-responses").health()
         from darkfactory.codex_executor import CodexExecutor
         return CodexExecutor(self.codex_cmd, launcher=list(self.policy.providers[provider].launcher)).health()
 

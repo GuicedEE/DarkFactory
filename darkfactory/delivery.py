@@ -6,7 +6,7 @@ the git work itself, after the subagent has exited and outside its sandbox. :fun
 
 1. list the changed and untracked files of the clone (``git status --porcelain -z``);
 2. refuse the whole delivery, naming each file, when any of them is outside the issue's allowed paths, inside a read-only
-   path, under ``.git``, ``.codex`` or ``.agents``, or has a secret-looking name. Nothing is staged then and the clone is kept;
+   path, under ``.git``, ``.codex``, ``.agents`` or ``.freehand``, or has a secret-looking name. Nothing is staged then and the clone is kept;
 3. otherwise stage exactly those files, commit them with the request's message and co-author line, ``git pull --rebase``,
    ``git push origin HEAD:<branch>`` (never forced, a rejected push is rebased and retried) and verify that
    ``origin/<branch>`` is the commit that was pushed.
@@ -27,7 +27,7 @@ from fnmatch import fnmatchcase
 PUSHED, NO_CHANGE, REFUSED, FAILED = "pushed", "no-change", "refused", "failed"
 
 # Directories that never reach a commit, at any depth: the repository itself and the agents' own state.
-FORBIDDEN_DIRS = (".git", ".codex", ".agents")
+FORBIDDEN_DIRS = (".git", ".codex", ".agents", ".freehand")
 # Directories whose contents look like credentials.
 SECRET_DIRS = ("keys", ".ssh", ".aws", ".gnupg")
 _SECRET_NAMES = (".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "id_rsa*", "id_dsa*",

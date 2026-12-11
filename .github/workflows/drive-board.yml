@@ -6,6 +6,8 @@
 # The `choose-runner` job (DarkFactory#14) runs on a GitHub-hosted runner and decides where `drive` runs: an online
 # self-hosted runner with the preferred labels when there is one, ubuntu-latest otherwise, or whatever runner-mode forces.
 # The logic lives in darkfactory/actions.py (unit-tested), not in this file.
+# DarkFactory#22: Freehand is an optional executor, approved route by route in the routing policy (Codex stays the default).
+# It has no sandbox, so it is installed (pinned, hash-checked) and run only on an ephemeral GitHub-hosted Linux runner.
 # DarkFactory#15: `drive` runs darkfactory.drive, which keeps working the board until it is complete, waiting on the
 # maintainer, paused, out of failure budget or out of time, and then says so in a status comment and in its outputs. The
 # `successor` job dispatches the next run of the caller workflow only when the drive said to (docs/actions.md#keeping-the-board-moving).
@@ -319,6 +321,22 @@ jobs:
           else
             echo "no apparmor_restrict_unprivileged_userns switch on this kernel; nothing to change"
           fi
+
+      - name: Install Freehand (only when an approved route of the routing policy uses it)
+        if: env.DF_BLOCKED != 'true'
+        working-directory: .darkfactory
+        env:
+          DF_ROUTING_PATH: ${{ github.workspace }}/target/${{ inputs.routing-policy }}
+        run: |
+          set -uo pipefail
+          # Optional executor (DarkFactory#22, docs/freehand.md). This step does nothing unless the routing policy approves a
+          # route that uses it. The release is the exact one the policy pins, installed from a requirements file in which every
+          # package, the dependencies included, has a SHA-256 (pip --require-hashes, wheels only, no build step). It runs only
+          # on an ephemeral GitHub-hosted Linux runner. The step holds no secret. Exit 3 is a refusal that the next preflight
+          # names; any other failure fails the job.
+          rc=0
+          python3 -m darkfactory.freehand_executor install "$DF_ROUTING_PATH" --venv "$RUNNER_TEMP/freehand-venv" || rc=$?
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then exit "$rc"; fi
 
       - name: Preflight the Codex CLI and the policy files
         if: env.DF_BLOCKED != 'true'

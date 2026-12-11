@@ -107,6 +107,69 @@ def from_codex(raw: dict | None) -> dict | None:
     return {INPUT: total_in - cached, OUTPUT: out, CACHED: cached}
 
 
+# What `freehand -p --json` puts in the `usage` of its last (`result`) event (ui.run_headless of freehand-ai 0.1.5): the totals
+# of the session meta. `input_tokens` is the Responses API figure, which includes the cached and the cache-written tokens.
+FREEHAND_KEYS = ("model_calls", "tool_calls", "input_tokens", "cached_tokens", "cache_write_tokens", "output_tokens", "cost_usd")
+
+
+@dataclass
+class FreehandStream:
+    events: int = 0                          # lines that were JSON objects with a string "type"
+    result: dict | None = None               # the last `result` event
+    session: str | None = None               # the session id of the `session` event
+    errors: list[str] = field(default_factory=list)
+
+
+def parse_freehand_events(text: str) -> FreehandStream:
+    """Read the stdout of ``freehand -p --json``: one JSON object per line, the last of type ``result`` carrying the status,
+    the summary, the model and the usage. Never raises: whatever cannot be read is skipped."""
+    out = FreehandStream()
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict) or not isinstance(ev.get("type"), str):
+            continue
+        out.events += 1
+        kind = ev["type"]
+        if kind == "result":
+            out.result = ev
+        elif kind == "session" and isinstance(ev.get("id"), str):
+            out.session = ev["id"]
+        elif kind in ("error", "retry") and isinstance(ev.get("reason") or ev.get("message"), str) and len(out.errors) < 5:
+            out.errors.append(str(ev.get("reason") or ev.get("message"))[:300])
+    return out
+
+
+def from_freehand(raw: dict | None) -> dict | None:
+    """The project's token shape from Freehand's ``usage``, or ``None`` when it cannot be stated honestly.
+
+    ``None`` when input or output is missing, when no model call is counted or both are zero (nothing ran), or when more
+    input is reported as cached and cache-written than as input in total (the numbers contradict each other). The OpenAI
+    Responses API reports ``input_tokens`` including the cached ones (Freehand prices ``input - cached - written`` as plain
+    input), so the shape subtracts them, as for Codex. Only that API is qualified; the figures of another provider are taken
+    the same way and are unverified. Freehand's own ``cost_usd`` is a list-price estimate from its built-in table and is not
+    used: cost comes only from the prices in the routing policy."""
+    if not isinstance(raw, dict):
+        return None
+    total_in, out = count(raw.get("input_tokens")), count(raw.get("output_tokens"))
+    if total_in is None or out is None or (total_in == 0 and out == 0):
+        return None
+    cached, written = count(raw.get("cached_tokens")), count(raw.get("cache_write_tokens"))
+    if cached is None:
+        return {INPUT: total_in, OUTPUT: out}
+    if cached + (written or 0) > total_in:
+        return None
+    shape = {INPUT: total_in - cached - (written or 0), OUTPUT: out, CACHED: cached}
+    if written:
+        shape[CACHE_WRITE] = written
+    return shape
+
+
 def from_claude(raw: dict | None) -> dict | None:
     """The Claude executor's ``usage`` keys that are valid counts, or ``None`` when there are none."""
     if not isinstance(raw, dict):
@@ -403,4 +466,5 @@ class RunLog:
 
 
 __all__ = ["RunLog", "UNAVAILABLE", "Price", "RunFacts", "CodexStream", "parse_codex_events", "from_codex", "from_claude", "normalise",
+           "FreehandStream", "parse_freehand_events", "from_freehand",
            "parse_pricing", "estimate_cost", "make_facts", "render_table", "render_summary", "totals_line", "run_line"]

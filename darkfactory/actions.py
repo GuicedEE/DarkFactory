@@ -92,6 +92,11 @@ def preflight(env: Mapping[str, str], which: Callable[[str], str | None] = shuti
     files named by ``DF_ROUTING_PATH`` and ``DF_PLAN_PATH`` (the plan is optional).
     ``executor`` (inside the one step that holds the key): ``CODEX_API_KEY`` is set and not blank. Only whether it is
     set is looked at; the value is not printed or returned.
+
+    When an *approved* route of the routing policy uses Freehand (DarkFactory#22), ``tools`` also names what stops it: a
+    runner that is not an ephemeral GitHub-hosted Linux one (kind ``runner``), a missing or different Freehand than the pinned
+    one, or a hash lock that does not match the pin (:func:`darkfactory.freehand_executor.preflight_problems`). A policy
+    that does not use Freehand, or cannot be read here, adds nothing.
     """
     if stage not in STAGES:
         raise ValueError(f"unknown stage {stage!r}; use one of {', '.join(STAGES)}")
@@ -133,10 +138,40 @@ def preflight(env: Mapping[str, str], which: Callable[[str], str | None] = shuti
         plan = (env.get("DF_PLAN_PATH") or "").strip()
         if plan and not exists(plan):
             problems.append(Problem("file", plan, "the plan file does not exist in the checked out repository"))
+        if routing and exists(routing):
+            problems += [Problem(k, n, d) for k, n, d in freehand_problems(routing, env, which)]
     else:
         if not (env.get(EXECUTOR_SECRET) or "").strip():
             problems.append(Problem("secret", EXECUTOR_SECRET, "not set for this workflow; the Codex executor cannot log in without it"))
     return problems
+
+
+def _freehand_policy(path: str):
+    """The routing policy at ``path`` when it loads, else ``None`` (the orchestrator refuses an invalid policy itself)."""
+    try:
+        from darkfactory.router import load_policy
+        return load_policy(path)
+    except Exception:
+        return None
+
+
+def freehand_problems(routing: str, env: Mapping[str, str], which: Callable[[str], str | None] = shutil.which) -> list[tuple[str, str, str]]:
+    """``(kind, name, detail)`` of what stops an approved Freehand route in this job; empty when none uses it."""
+    policy = _freehand_policy(routing)
+    if policy is None:
+        return []
+    from darkfactory import freehand_executor as fh
+    return fh.preflight_problems(policy, env, which)
+
+
+def freehand_status(env: Mapping[str, str], which: Callable[[str], str | None] = shutil.which) -> list[str]:
+    """The Freehand install and key status lines for the log (never a key value), from the policy at ``DF_ROUTING_PATH``."""
+    path = (env.get("DF_ROUTING_PATH") or "").strip()
+    policy = _freehand_policy(path) if path and os.path.exists(path) else None
+    if policy is None:
+        return []
+    from darkfactory import freehand_executor as fh
+    return fh.status_lines(policy, env, which)
 
 
 def render_blocked_comment(problems: list[Problem], *, board: str | int = "", stage: str = "pre", run_url: str = "",
@@ -511,7 +546,11 @@ def main(argv: list[str] | None = None) -> int:
         except (AttributeError, ValueError):
             pass
     if args.cmd == "preflight":
-        return report(preflight(os.environ, stage=args.stage, sudo_works=_sudo_noninteractive), os.environ, stage=args.stage)
+        rc = report(preflight(os.environ, stage=args.stage, sudo_works=_sudo_noninteractive), os.environ, stage=args.stage)
+        if args.stage in ("tools", "executor"):
+            for line in freehand_status(os.environ):
+                print(f"::warning title=Dark Factory::{line}" if line.startswith("warning:") else line)
+        return rc
     if args.cmd == "sandbox-selftest":
         result = sandbox_selftest()
         print(result.render())

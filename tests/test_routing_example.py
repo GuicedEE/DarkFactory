@@ -52,7 +52,8 @@ class DocumentedKeys(unittest.TestCase):
         cls.candidate = table_keys(cls.md, "### Candidate keys")
         cls.entry_common = table_keys(cls.md, "### Profile entry keys", 0)
         cls.entry = {"claude": table_keys(cls.md, "### Profile entry keys", 1) | cls.entry_common,
-                     "codex": table_keys(cls.md, "### Profile entry keys", 2) | cls.entry_common}
+                     "codex": table_keys(cls.md, "### Profile entry keys", 2) | cls.entry_common,
+                     "freehand": table_keys(cls.md, "### Profile entry keys", 3) | cls.entry_common}
 
     def test_documented_tables_were_found(self):
         for name in ("top", "provider", "independence", "rule", "match", "route", "candidate"):
@@ -68,8 +69,8 @@ class DocumentedKeys(unittest.TestCase):
     def test_providers(self):
         for name, p in self.policy["providers"].items():
             self.assertEqual(set(p) - self.provider, set(), name)
-            self.assertIn(p["cli"], ("claude", "codex"))
-            self.assertEqual(p["login"], "cli-login")
+            self.assertIn(p["cli"], ("claude", "codex", "freehand"))
+            self.assertEqual(p["login"], "actions-secret" if p["cli"] == "freehand" else "cli-login")
             self.assertIsInstance(p.get("enabled", True), bool)
 
     def test_independence(self):
@@ -87,7 +88,10 @@ class DocumentedKeys(unittest.TestCase):
                 cli = self.policy["providers"][prov]["cli"]
                 self.assertEqual(set(e) - self.entry[cli], set(), f"{pname}/{prov}")
                 self.assertIsInstance(e["approved"], bool)
-                if cli == "claude":
+                if cli == "freehand":
+                    self.assertEqual(e["isolation"], "ephemeral-github-hosted-runner")
+                    self.assertFalse(e["approved"], "the Freehand profile ships unapproved")
+                elif cli == "claude":
                     self.assertEqual(e["permission_mode"], "dontAsk")
                     self.assertLessEqual(set(e["tool_profiles"]), {"git", "gh", "python", "maven"})
                 else:

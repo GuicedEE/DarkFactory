@@ -12,6 +12,9 @@ Implementations
   see :func:`permission_rules` and docs/orchestrate.md for the exact flags and why.
 * :class:`~darkfactory.codex_executor.CodexExecutor`: a headless ``codex exec`` run (DarkFactory#12) with an explicit
   sandbox mode and never the flag that skips approvals and the sandbox; imported lazily from this module.
+* :class:`~darkfactory.freehand_executor.FreehandExecutor`: an optional headless ``freehand -p`` run (DarkFactory#22) for the
+  implementer role only. Freehand has no sandbox, so it only runs on an ephemeral GitHub-hosted Linux runner, pinned, with a
+  minimal environment, and the trusted delivery step commits what it left in the tree.
 * :class:`CommandExecutor`: any command line, with the brief on stdin and in environment variables. For scripted
   agents and for exercising the orchestrator with real processes.
 * :class:`FakeExecutor`: a scriptable stand-in that moves the board the way a subagent would (In Review,
@@ -62,6 +65,10 @@ class RunRequest:
     executor_brief: str = ""
     commit_message: str = ""
     co_author: str = ""
+    # DarkFactory#22: the variant for a subagent that has no GitHub access at all (Freehand: no gh, no git credentials, no
+    # board). It edits files and runs local checks only; the executor delivers the files and the orchestrator posts the
+    # evidence and sets In Review. An executor that needs it and finds it empty refuses to run.
+    edit_only_brief: str = ""
 
 
 @dataclass
@@ -598,4 +605,7 @@ def __getattr__(name: str):
     if name in ("CodexExecutor", "codex_argv"):
         from darkfactory import codex_executor
         return getattr(codex_executor, name)
+    if name in ("FreehandExecutor", "freehand_argv"):
+        from darkfactory import freehand_executor
+        return getattr(freehand_executor, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

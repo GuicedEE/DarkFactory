@@ -3,7 +3,16 @@
   "description": "Example routing policy. Model names are examples: the Codex names come from the hosted worker documentation and the Claude names are CLI aliases. None is verified as available on the operator machine (see docs/routing.md).",
   "providers": {
     "codex": {"cli": "codex", "login": "cli-login", "enabled": true},
-    "claude": {"cli": "claude", "login": "cli-login", "enabled": true}
+    "claude": {"cli": "claude", "login": "cli-login", "enabled": true},
+    "freehand": {
+      "cli": "freehand",
+      "login": "actions-secret",
+      "enabled": true,
+      "api": "openai-responses",
+      "version": "0.1.5",
+      "sha256": "11a1023f73d8fad74734b9d394146d7d37f535961f4dca448632d537637ca06a",
+      "last_qualified": null
+    }
   },
   "permission_profiles": {
     "delivery": {
@@ -19,6 +28,11 @@
         "approval_policy": "never",
         "network_access": true,
         "note": "Needs a maintainer decision: Codex 0.46 network access is all or nothing and it has no command allow-list, so this is a coarser permission set than the claude entry."
+      },
+      "freehand": {
+        "approved": false,
+        "isolation": "ephemeral-github-hosted-runner",
+        "note": "Optional (DarkFactory#22, docs/freehand.md). Freehand has no sandbox: the runner is the sandbox. Not approved until the maintainer decides how the runner's stored logins are kept from it and a live qualification has passed."
       }
     },
     "review-readonly": {
@@ -107,6 +121,19 @@
           {"provider": "claude", "model": "opus", "effort": "high"},
           {"provider": "codex", "model": "gpt-6.2-sol", "effort": "high"},
           {"provider": "claude", "model": "sonnet", "effort": "high"}
+        ]
+      }
+    },
+    {
+      "id": "implementer-freehand-trial",
+      "match": {"role": "implementer", "labels_any": ["agent-executor-freehand"]},
+      "note": "Optional and off until delivery.freehand is approved: Freehand first, then the Codex default. Only Freehand with OpenAI (Codex family) models is qualified.",
+      "route": {
+        "profile": "delivery",
+        "budget": {"usd": 5, "minutes": 90},
+        "candidates": [
+          {"provider": "freehand", "model": "gpt-6.2-astra", "effort": "high"},
+          {"provider": "codex", "model": "gpt-6.2-sol", "effort": "medium"}
         ]
       }
     },

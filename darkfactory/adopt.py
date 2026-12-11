@@ -65,7 +65,7 @@ _REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 _LABEL = re.compile(r"^[\w.:/+@ -]+$")
 _REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")
 # Routing rules of docs/routing.example.json that name GuicedEE repositories or its board's workstreams.
-_NOT_GENERIC_RULES = {"implementer-bom", "scenario-author-infrastructure"}
+_NOT_GENERIC_RULES = {"implementer-bom", "scenario-author-infrastructure", "implementer-freehand-trial"}
 
 
 _FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -189,13 +189,18 @@ def render_caller(template: str, o: InitOptions) -> str:
 
 def starter_routing(example: dict) -> dict:
     """The starter routing policy from docs/routing.example.json: Claude disabled, Codex candidates only, the Codex
-    ``delivery`` profile ``approved: false``. Validated with the router before it is returned."""
+    ``delivery`` profile ``approved: false``. The optional Freehand provider, entry and rule are left out. Validated with the router before it is returned."""
     d = copy.deepcopy(example)
     d["description"] = ("Starter routing policy written by darkfactory adopt init. Claude is unavailable here "
                         "(providers.claude.enabled is false), so every role routes to Codex. The Codex delivery profile is "
                         "approved: false until the maintainer decides (docs/routing.md); until then the factory reports Blocked "
                         "instead of running. Model names are examples, not verified as available.")
     d["providers"]["claude"]["enabled"] = False
+    # Freehand (DarkFactory#22) is optional and the maintainer's own decision: a starter has no Freehand provider, entry or rule
+    d["providers"] = {k: v for k, v in d["providers"].items() if v.get("cli") != "freehand"}
+    for profile in d["permission_profiles"].values():
+        for name in [k for k in profile if k not in d["providers"]]:
+            del profile[name]
     for profile in d["permission_profiles"].values():
         if "claude" in profile:
             profile["claude"]["approved"] = False

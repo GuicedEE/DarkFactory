@@ -30,10 +30,14 @@ One more top-level key, `pricing`, is optional and is described under [Pricing](
 
 | Key | Meaning |
 | --- | --- |
-| `cli` | The executable name: `claude` or `codex`. |
-| `login` | Must be `cli-login`: the provider uses the credentials its own CLI stored when the operator logged in. The policy never carries a secret, and the router never reads one. |
+| `cli` | The executable name: `claude`, `codex` or `freehand`. |
+| `login` | `cli-login` for `claude` and `codex`: the provider uses the credentials its own CLI stored when the operator logged in. `actions-secret` for `freehand`: the model key is an Actions secret the workflow hands to the executor step. The policy never carries a secret, and the router never reads one. |
 | `enabled` | Optional boolean, default `true`. `false` is the operator's switch to take a provider out without editing rules (skip reason `provider-disabled`). |
 | `launcher` | Optional list of strings, `codex` only: a command prefix that the CLI is run behind, for example `["wsl", "-d", "Ubuntu", "--"]` to run Codex inside WSL2. Never contains a bypass flag. Added by DarkFactory#12. |
+| `api` | `freehand` only: the Freehand provider, `openai-responses` (the qualified combination) or `anthropic` (accepted, unqualified, the loader warns). Added by DarkFactory#22. |
+| `version` | `freehand` only, required: one exact release `MAJOR.MINOR.PATCH`. `latest`, ranges and pre-releases are refused. It is recorded in the run marker as `executor_version`. |
+| `sha256` | `freehand` only, required: the SHA-256 (64 hex digits) of the pinned release's wheel. It must equal the entry in `darkfactory/freehand.lock.txt`. |
+| `last_qualified` | `freehand` only, required: the date (`YYYY-MM-DD`) a live qualification of the pinned release passed, or `null` for never. |
 
 ### Independence keys
 
@@ -107,6 +111,10 @@ A permission profile names the exact permission set for each provider. The entry
 | `sandbox` | `read-only` or `workspace-write`. `danger-full-access` is not allowed. |
 | `approval_policy` | Must be `never`: a non-interactive run cannot wait for a person. |
 | `network_access` | Boolean, `sandbox_workspace_write.network_access`. Meaningful only with `workspace-write`. |
+
+| Key (`freehand`) | Meaning |
+| --- | --- |
+| `isolation` | Must be `ephemeral-github-hosted-runner`: Freehand has no sandbox, so it runs only on a runner that is destroyed after the job. See [freehand.md](freehand.md). The entry ships `approved: false`. |
 
 No profile may carry a bypass setting. The flags `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--dangerously-bypass-approvals-and-sandbox` (alias `--yolo`) and the modes `bypassPermissions` and `danger-full-access` are never produced, and the executor's `assert_no_bypass` list covers the Codex flags and modes as well as the `claude` ones (done in DarkFactory#12; the policy loader also refuses a bypass key or value anywhere in the file).
 
@@ -182,6 +190,8 @@ A candidate is skipped, with a recorded reason, in these cases. The health reaso
 | --- | --- |
 | `provider-disabled` | `enabled: false`. |
 | `cli-missing` | The CLI is not on `PATH` or fails `--help`, or lacks a flag the executor needs. |
+| `runner-refused` | `freehand` only: the runner is not an ephemeral GitHub-hosted Linux one (self-hosted, Windows, macOS, a developer machine). |
+| `version-mismatch` | `freehand` only: the installed release is not the pinned `version`. |
 | `not-logged-in` | The CLI reports no login (`codex login status`, or the `claude` CLI's own check). |
 | `model-not-accessible` | The provider answered that the account cannot use the model. Seen for real, see the Codex findings. A login check does not detect it, so the first start is the test: the executor classifies a start failure before any tool call as a skip, not as a spent attempt, and the verdict is kept for the rest of the pass. |
 | `quota-exhausted` | The provider reported a usage or rate limit. |
@@ -216,6 +226,10 @@ The provider and model of every run are recorded in three places. All additions 
 ### claude
 
 The profile entry maps one-to-one to the existing `ClaudeExecutor`: `claude -p --permission-mode dontAsk --permission-prompts none --tools ... --allowedTools <explicit prefixes> --disallowedTools <deny rules>`, with `Edit` limited to the brief's allowed paths and `factory/scenarios/**` read-only. `delivery` uses the tool profiles `git,gh,python`. It restricts a push to `git push origin HEAD:*`, denies force and tag pushes, and denies `gh api`, `gh pr`, `gh release` and the rest. The `claude` CLI is not logged in here, so none of this was run in this work.
+
+### freehand
+
+Optional executor for the `implementer` role only, off unless a rule names it and `delivery.freehand` is approved. Everything about it, including what was and was not verified, is in [freehand.md](freehand.md).
 
 ### codex
 
