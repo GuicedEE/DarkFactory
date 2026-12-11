@@ -48,6 +48,12 @@ class CommandLine(unittest.TestCase):
         with self.assertRaises(ExecutorError):
             argv(sandbox="read-only", network_access=True)
 
+    def test_the_run_reads_json_events_so_token_usage_can_be_recorded(self):
+        a = argv()
+        self.assertIn("--json", a)
+        self.assertLess(a.index("--json"), a.index("-s"))
+        assert_codex_argv(a)
+
     def test_model_and_effort_only_when_the_policy_names_them(self):
         a = argv(model="gpt-6.2-sol", effort="high")
         self.assertEqual(a[a.index("-m") + 1], "gpt-6.2-sol")
@@ -101,7 +107,7 @@ class CommandLine(unittest.TestCase):
             argv(effort='high" -c x=1')
 
 
-class StubRuns(unittest.TestCase):
+class StubBase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
@@ -116,6 +122,8 @@ class StubRuns(unittest.TestCase):
     def recorded(self) -> dict:
         return json.loads(self.out.read_text(encoding="utf-8"))
 
+
+class StubRuns(StubBase):
     def test_the_brief_goes_in_on_stdin_in_the_clone_and_the_run_is_ok(self):
         ex = CodexExecutor(STUB, sandbox="workspace-write", model="m1", effort="low", log_dir=str(self.root / "logs"))
         r = ex.run(self.req())
@@ -204,6 +212,67 @@ class StubRuns(unittest.TestCase):
         self.assertEqual(ex.codex_cmd, [])
         self.assertTrue(ex.preflight()[0].startswith("cli-missing"))
         self.assertIn("not found", ex.run(self.req()).error)
+
+
+class TokenUsage(StubBase):
+    """DarkFactory#21. The stub emits events shaped after the documented `codex exec --json` schema (usage on turn.completed).
+    These tests prove the executor's reading of that schema, not the behaviour of a real Codex run."""
+
+    def run_it(self, env=None, **kw):
+        return CodexExecutor(STUB, **kw).run(self.req(env=env or {}))
+
+    def test_the_documented_usage_is_recorded_in_the_projects_shape_and_as_reported(self):
+        r = self.run_it()
+        self.assertTrue(r.ok, r)
+        # input_tokens includes the cached ones in Codex's own report; the project's shape keeps them apart
+        self.assertEqual(r.details["usage"], {"input_tokens": 315, "output_tokens": 122, "cache_read_input_tokens": 24448})
+        self.assertEqual(r.details["codex_usage"], {"input_tokens": 24763, "cached_input_tokens": 24448, "output_tokens": 122,
+                                                    "reasoning_output_tokens": 0})
+        self.assertEqual(r.details["thread_id"], "stub-thread")
+        self.assertEqual(r.details["json_events"], 5)
+
+    def test_the_output_is_still_the_final_message_not_the_event_stream(self):
+        r = self.run_it()
+        self.assertEqual(r.output, "Status: In Review")
+        self.assertNotIn("turn.completed", r.output)
+
+    def test_the_raw_events_are_kept_in_the_log(self):
+        logs = self.root / "logs"
+        r = self.run_it(log_dir=str(logs))
+        text = Path(r.details["output_log"]).read_text(encoding="utf-8")
+        self.assertIn('"type": "turn.completed"', text)
+
+    def test_a_stream_without_usage_is_unavailable_never_zero(self):
+        r = self.run_it({"STUB_USAGE": "none"})
+        self.assertTrue(r.ok, r)
+        self.assertNotIn("usage", r.details)
+        self.assertNotIn("codex_usage", r.details)
+
+    def test_a_report_that_contradicts_itself_is_not_used(self):
+        r = self.run_it({"STUB_USAGE": "bad"})                 # more cached than total input
+        self.assertNotIn("usage", r.details)
+
+    def test_a_missing_cached_figure_leaves_the_cached_column_out(self):
+        r = self.run_it({"STUB_USAGE": "missing-cached"})
+        self.assertEqual(r.details["usage"], {"input_tokens": 24763, "output_tokens": 122})
+
+    def test_usage_of_several_turns_adds_up(self):
+        two = json.dumps({"input_tokens": 10, "cached_input_tokens": 4, "output_tokens": 3, "reasoning_output_tokens": 1})
+        from darkfactory.usage import from_codex, parse_codex_events
+        text = "\n".join(json.dumps({"type": "turn.completed", "usage": json.loads(two)}) for _ in range(2))
+        stream = parse_codex_events(text)
+        self.assertEqual(stream.turns_with_usage, 2)
+        self.assertEqual(from_codex(stream.usage), {"input_tokens": 12, "output_tokens": 6, "cache_read_input_tokens": 8})
+
+    def test_a_failed_start_in_json_mode_is_still_recognised_by_its_text(self):
+        r = CodexExecutor(STUB, model="gpt-x").run(self.req(env={"STUB_MODE": "model_refused"}))
+        self.assertEqual(r.details["unavailable"]["reason"], "model-not-accessible")
+        self.assertNotIn("usage", r.details)
+
+    def test_the_old_stderr_total_is_kept_but_is_not_mistaken_for_input_and_output(self):
+        r = self.run_it({"STUB_USAGE": "none"})
+        self.assertEqual(r.details["tokens_used"], 1234)
+        self.assertNotIn("usage", r.details)
 
 
 class Preflight(unittest.TestCase):

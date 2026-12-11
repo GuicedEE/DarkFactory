@@ -122,6 +122,7 @@ class Attempt:
     error: str | None = None
     elapsed_s: float | None = None
     cost_usd: float | None = None
+    est_cost: float | None = None          # DarkFactory#21: estimated from the routing policy's prices; None when none were configured
     usage: dict | None = None
     denials: int | None = None
     clone_kept: str | None = None
@@ -162,6 +163,8 @@ class RoutedRun:
     outcome: str | None = None             # implementer: the outcome label; diagnoser: fixed|failed|rejected; author: scenario|skip|failed|held
     elapsed_s: float | None = None
     cost_usd: float | None = None
+    usage: dict | None = None              # DarkFactory#21: the project's token shape, None when the run reported none
+    est_cost: float | None = None
 
 
 @dataclass
@@ -196,7 +199,8 @@ class IssueRecord:
     @property
     def routed_runs(self) -> list[RoutedRun]:
         """Every routed run on the issue: implementer attempts (from dispatch) first, then the diagnoser and author runs."""
-        own = [RoutedRun("implementer", a.provider, a.model or "default", a.effort, a.outcome, a.elapsed_s, a.cost_usd)
+        own = [RoutedRun("implementer", a.provider, a.model or "default", a.effort, a.outcome, a.elapsed_s, a.cost_usd,
+                         a.usage, a.est_cost)
                for a in self.attempts if a.dispatched and a.provider]
         return own + self.side_runs
 
@@ -291,6 +295,13 @@ class Ledger:
         att = self._attempts()
         got = [a.cost_usd for a in att if a.cost_usd is not None]
         return (round(sum(got), 6) if got else None), len(got), len(att)
+
+    def estimated_cost(self) -> tuple[float | None, int, int]:
+        """Sum of the estimates of every run that has one (all roles): (total or None, runs with one, runs that report tokens
+        or an estimate). ``None`` when no price was configured: nothing is shown then."""
+        runs = [x for r in self.issues.values() for x in r.routed_runs]
+        got = [x.est_cost for x in runs if x.est_cost is not None]
+        return (round(sum(got), 6) if got else None), len(got), len(runs)
 
     def tokens(self) -> tuple[dict | None, int, int]:
         att = self._attempts()
@@ -466,6 +477,7 @@ def build_ledger(raw: bytes | str, project: int | None = None) -> Ledger:
             a.clone_kept = _str(ev, "clone_kept")
             details = ev.get("details") if isinstance(ev.get("details"), dict) else {}
             a.cost_usd = _num(details.get("total_cost_usd"))
+            a.est_cost = _num(ev.get("estimated_cost_usd"))
             a.usage = _usage(details)
             if isinstance(details.get("permission_denials"), list):
                 a.denials = len(details["permission_denials"])
@@ -526,8 +538,10 @@ def build_ledger(raw: bytes | str, project: int | None = None) -> Ledger:
         elif name == "scenario_author_done" and issue:
             st = author_started.pop(issue, {})
             if _str(st, "provider") and _str(st, "model"):
+                details = ev.get("details") if isinstance(ev.get("details"), dict) else {}
                 rec(issue).side_runs.append(RoutedRun("scenario_author", st["provider"], st["model"], _str(st, "effort"),
-                                                      _str(ev, "outcome"), _num(ev.get("elapsed_s"))))
+                                                      _str(ev, "outcome"), _num(ev.get("elapsed_s")), None, _usage(details),
+                                                      _num(ev.get("estimated_cost_usd"))))
         elif name == "pass_start":
             seg.passes += 1
         elif name == "refused":
@@ -559,7 +573,9 @@ def build_ledger(raw: bytes | str, project: int | None = None) -> Ledger:
             rec(issue).repairs += 1
             if _str(ev, "provider") and _str(ev, "model"):
                 rec(issue).side_runs.append(RoutedRun("diagnoser", ev["provider"], ev["model"], _str(ev, "effort"),
-                                                      _str(ev, "result"), _num(ev.get("elapsed_s"))))
+                                                      _str(ev, "result"), _num(ev.get("elapsed_s")), None,
+                                                      _usage({"usage": ev["usage"]}) if isinstance(ev.get("usage"), dict) else None,
+                                                      _num(ev.get("estimated_cost_usd"))))
 
     # detected unblock interventions are superseded by an explicit record for the same issue
     recorded_for: dict[str, int] = {}
@@ -685,6 +701,12 @@ def _issue_tokens(r: IssueRecord) -> str:
     return _partial(fmt_tokens(total), len(got), len(att))
 
 
+def _issue_est_cost(r: IssueRecord) -> str:
+    runs = r.routed_runs
+    got = [x.est_cost for x in runs if x.est_cost is not None]
+    return _partial(fmt_cost(round(sum(got), 6)) if got else UNAVAILABLE, len(got), len(runs))
+
+
 def _run_label(x: RoutedRun) -> str:
     return f"{x.role} {x.provider}/{x.model}" + (f" ({x.effort})" if x.effort else "")
 
@@ -696,19 +718,33 @@ def _routing_section(ledger: Ledger) -> list[str]:
         for x in r.routed_runs:
             groups.setdefault((x.role, x.provider, x.model), []).append(x)
     rows = []
+    with_tokens = any(x.usage for runs in groups.values() for x in runs)         # DarkFactory#21: the columns exist only when a
+    with_estimate = any(x.est_cost is not None for runs in groups.values() for x in runs)     # run reported them
     for (role, prov, model), runs in sorted(groups.items()):
         got = [x.elapsed_s for x in runs if x.elapsed_s is not None]
         costs = [x.cost_usd for x in runs if x.cost_usd is not None]
         count = lambda *names: sum(1 for x in runs if x.outcome in names)   # noqa: E731
-        rows.append([role, prov, model, len(runs), count("In Review", "Done"), count("fixed"), count("Blocked"),
-                     count("failed", "rejected"),
-                     _partial(fmt_duration(sum(got)), len(got), len(runs)) if got else UNAVAILABLE,
-                     _partial(fmt_cost(round(sum(costs), 6)), len(costs), len(runs)) if costs else UNAVAILABLE])
+        row = [role, prov, model, len(runs), count("In Review", "Done"), count("fixed"), count("Blocked"),
+               count("failed", "rejected"),
+               _partial(fmt_duration(sum(got)), len(got), len(runs)) if got else UNAVAILABLE,
+               _partial(fmt_cost(round(sum(costs), 6)), len(costs), len(runs)) if costs else UNAVAILABLE]
+        if with_tokens:
+            used = [x.usage for x in runs if x.usage]
+            total: dict[str, int] = {}
+            for u in used:
+                for k, v in u.items():
+                    total[k] = total.get(k, 0) + v
+            row.append(_partial(fmt_tokens(total), len(used), len(runs)) if used else UNAVAILABLE)
+        if with_estimate:
+            est = [x.est_cost for x in runs if x.est_cost is not None]
+            row.append(_partial(fmt_cost(round(sum(est), 6)), len(est), len(runs)) if est else UNAVAILABLE)
+        rows.append(row)
     return (["## Routing", "",
              "Runs by role, provider and model. In Review counts implementer attempts, Repaired counts diagnoser attempts that "
              "fixed the failure, Failed includes rejected repairs. Cost is `unavailable` for a provider that does not report it "
              "and is never estimated.", ""]
-            + _table(["Role", "Provider", "Model", "Runs", "In Review", "Repaired", "Blocked", "Failed", "Elapsed", "Cost"], rows)
+            + _table(["Role", "Provider", "Model", "Runs", "In Review", "Repaired", "Blocked", "Failed", "Elapsed", "Cost"]
+                     + (["Tokens"] if with_tokens else []) + (["Estimated cost"] if with_estimate else []), rows)
             + [""])
 
 
@@ -741,6 +777,7 @@ def render_markdown(ledger: Ledger) -> str:
     sub_s, sub_got, sub_n = ledger.subagent_seconds()
     cost, cost_got, cost_n = ledger.cost()
     tok, tok_got, tok_n = ledger.tokens()
+    est, est_got, est_n = ledger.estimated_cost()
     commits = ledger.all_commits
     L += ["## Totals", ""]
     L += _table(["Measure", "Value"], [
@@ -753,6 +790,8 @@ def render_markdown(ledger: Ledger) -> str:
         ["Subagent time (sum, executor-measured)", _partial(fmt_duration(sub_s), sub_got, sub_n)],
         ["Token usage", _partial(fmt_tokens(tok), tok_got, tok_n)],
         ["Cost", _partial(fmt_cost(cost), cost_got, cost_n)],
+    ] + ([["Estimated cost (all roles, from the routing policy's prices)", _partial(fmt_cost(est), est_got, est_n)]] if est is not None else [])
+        + [
         ["Pushed commits reported", f"{len(commits)}" if commits else "none reported"],
     ]) + [""]
     if tok is None or cost is None or sub_s is None:
@@ -763,15 +802,20 @@ def render_markdown(ledger: Ledger) -> str:
     rows = []
     routed = any(r.routed_runs for r in ledger.issues.values())
     on_runners = any(r.runners for r in ledger.issues.values())
+    with_est = est is not None
     for r in ledger.issues.values():
         row = [r.key, r.state, r.dispatches or "0", r.repairs, _issue_elapsed(r), _issue_tokens(r), _issue_cost(r),
                ", ".join(f"`{c[:12]}`" for c in r.commits) or "none reported"]
+        if with_est:        # only when a run carried an estimate (prices configured, DarkFactory#21), so earlier ledgers read the same
+            row.insert(7, _issue_est_cost(r))
         if on_runners:      # only when a dispatch event named the runner (DarkFactory#14), so earlier ledgers read the same
             row.insert(2, "; ".join(f"`{x}`" for x in r.runners) or "-")
         if routed:          # the column exists only for a run that used --routing, so earlier ledgers read the same
             row.insert(2, "; ".join(_run_label(x) for x in r.routed_runs) or "-")
         rows.append(row)
     head = ["Issue", "Outcome", "Subagents", "Repairs", "Elapsed", "Tokens", "Cost", "Commits"]
+    if with_est:
+        head.insert(7, "Estimated cost")
     if on_runners:
         head.insert(2, "Runner")
     if routed:

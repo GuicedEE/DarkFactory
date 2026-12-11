@@ -36,7 +36,8 @@ Intervention count first, then the project, issues with their outcomes, subagent
 | Repair attempts | `repair_attempt` events with an `issue`, one per finished attempt as emitted by `darkfactory/repair.py` (constant `REPAIR_ATTEMPT_EVENTS`; `repair_start` and `repair_escalated` are preserved, not counted, so an attempt is never counted twice); every `repair*` event is also preserved verbatim | `0 (no repair events in the stream)` |
 | Elapsed time per issue | sum of `elapsed_s` of its `executor_finished` events (measured by the executor), else of `issue_finished` | `unavailable` |
 | Elapsed time in total | wall clock between the first and last event of each run segment, plus the sum of subagent time | `unavailable` |
-| Token usage | `details.usage` of `executor_finished` (`input_tokens`, `output_tokens`, `cache_*`) | `unavailable` |
+| Token usage | `details.usage` of `executor_finished` (`input_tokens`, `output_tokens`, `cache_*`), recorded by the Claude executor (DarkFactory#8) and, from the `codex exec --json` events, by the Codex executor (DarkFactory#21); input is the uncached input | `unavailable` |
+| Estimated cost | `estimated_cost_usd` of `executor_finished`, `repair_attempt` and `scenario_author_done`, written only when the routing policy has prices | the row and the columns are absent |
 | Cost | `details.total_cost_usd` of `executor_finished` (what `claude -p --output-format json` reports) | `unavailable` |
 | Pushed commits | `commits` lists if an executor provides them, else revisions found in the `output_tail` of `executor_finished` (the final 500 characters of the subagent's report), minus the base revision | `none reported` |
 | Outcome per issue | the last state event of the issue: `issue_finished` (`review` is **In Review**, `done` **Done**, `blocked` **Blocked**, `failed` **failed**), `held`, `interrupted`, or a `dispatch` that was never finished (**interrupted**) | - |
@@ -44,7 +45,7 @@ Intervention count first, then the project, issues with their outcomes, subagent
 
 Nothing is estimated. A figure that only some attempts report is printed with `(partial: k of n attempts report it)`. Two limits to know about today:
 
-* The executor keeps only `total_cost_usd`, not the `usage` object, from claude's JSON output, so **tokens are `unavailable` for real runs** until the executor records `details.usage`. The ledger reads it as soon as it appears; no ledger change is needed.
+* A run whose CLI reported no usage (an older Codex CLI, a stream without `turn.completed`, a run that failed before the model was called) has `unavailable` tokens, never zero.
 * Pushed commits are what the subagent *reported*. The ledger cannot see the remote. A report longer than 500 characters may have lost its revisions off the front: `none reported` means "none found in the report", and `git log` is the authority. Words and numbers are not mistaken for revisions: a candidate needs 7 to 40 hex digits with at least one digit and one letter.
 
 `permission_denials` in the executor details are shown per attempt as would-be approval prompts that the unattended run refused automatically. They are signals, not interventions: no human was involved.
@@ -87,6 +88,10 @@ Options: `--kind` (default `routine`), `--issue owner/repo#n`, `--project N`, `-
 **Not interventions:** the orchestrator promoting a Blocked issue whose prerequisites are done; a would-be permission prompt refused automatically; the maintainer's normal review of an In Review issue and setting Done; a run that ended without `run_end` (it is reported as a warning, because a crash and an operator's Ctrl-C cannot be told apart; record it with `intervene` if it was yours).
 
 Ambiguous cases are not guessed: an interrupted issue that is dispatched again without `--resume-interrupted` could be a human returning it to Ready or a crash between two writes, so it is not counted automatically. Record it if it was a person.
+
+## Token usage and estimated cost
+
+Tokens read as `in <uncached input> / out <output> / cache-read <cached input>` (and `cache-write` for Claude). Codex reports input *including* the cached part; the executor subtracts it, so the three figures mean the same for both providers. When the routing policy has [prices](routing.md#pricing-optional) the orchestrator writes `estimated_cost_usd` into the events and the ledger adds an `Estimated cost` row to **Totals** (all roles), an `Estimated cost` column to **Issues** and to **Routing**, plus a `Tokens` column to **Routing** whenever any routed run reported tokens. The cost a provider reports (`Cost`, Claude only) and the estimate are different columns and are never added together. Without prices there is no estimate and nothing changes in the layout.
 
 ## Routing
 

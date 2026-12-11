@@ -326,6 +326,7 @@ class DriveResult:
     successor: bool = False
     successor_reason: str = ""
     board: str = ""
+    runlog: object = None          # DarkFactory#21: the run's :class:`darkfactory.usage.RunLog` (models, tokens, time); None: not reported
 
     @property
     def next_generation(self) -> int:
@@ -401,6 +402,8 @@ def render_status(r: DriveResult, cfg: DriveConfig) -> str:
                    else "Nothing can start until the held or unfinished issues above are fixed; the next event or poll looks again."),
         REFUSED: "Fix the board or the setup named above; nothing was started.",
     }[r.stop]
+    if r.runlog is not None:
+        lines += [r.runlog.totals_line(), ""]
     lines += [f"**Next:** {next_}"]
     return "\n".join(lines)
 
@@ -424,6 +427,8 @@ def post_status(ops, cfg: DriveConfig, r: DriveResult, *, dry_run: bool = False,
         try:
             with open(summary_path, "a", encoding="utf-8") as fh:
                 fh.write("\n".join(l for l in body.splitlines() if not l.startswith("<!--")) + "\n")
+                if r.runlog is not None:       # the per-run table: one row per subagent run, a totals row (DarkFactory#21)
+                    fh.write("\n" + r.runlog.summary())
         except OSError as exc:
             out(f"warning: could not write the step summary ({exc})")
     if dry_run or not (cfg.repository and cfg.tracking_issue):
@@ -461,7 +466,8 @@ def drive(orch: Orchestrator, cfg: DriveConfig, *, pause_check: Callable[[], str
                          completed=[k for k, o in outcomes.items() if o.outcome in ("review", "done")],
                          failed=[k for k, o in outcomes.items() if o.outcome == "failed"],
                          blocked=[k for k, o in outcomes.items() if o.outcome == "blocked"],
-                         held=dict(report.held), elapsed_s=gate.elapsed(), pause_reason=gate.pause_reason)
+                         held=dict(report.held), elapsed_s=gate.elapsed(), pause_reason=gate.pause_reason,
+                         runlog=getattr(orch, "runlog", None))
     state = BoardState()
     refused = report.refused
     if not refused:

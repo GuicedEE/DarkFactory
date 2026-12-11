@@ -24,6 +24,8 @@ One JSON file (standard library only; no YAML). Unknown keys are an error, so a 
 | `defaults` | Object: role to route. All four roles are required. |
 | `rules` | Array of rules, evaluated in order. May be empty. |
 
+One more top-level key, `pricing`, is optional and is described under [Pricing](#pricing-optional) rather than in this table: the example policy leaves it out because the factory never supplies prices, and without it no cost is shown anywhere.
+
 ### Provider keys
 
 | Key | Meaning |
@@ -107,6 +109,21 @@ A permission profile names the exact permission set for each provider. The entry
 | `network_access` | Boolean, `sandbox_workspace_write.network_access`. Meaningful only with `workspace-write`. |
 
 No profile may carry a bypass setting. The flags `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--dangerously-bypass-approvals-and-sandbox` (alias `--yolo`) and the modes `bypassPermissions` and `danger-full-access` are never produced, and the executor's `assert_no_bypass` list covers the Codex flags and modes as well as the `claude` ones (done in DarkFactory#12; the policy loader also refuses a bypass key or value anywhere in the file).
+
+## Pricing (optional)
+
+```json
+"pricing": {
+  "currency": "USD",
+  "models": {
+    "codex/gpt-6.1-terra": {"input_per_million": 0.0, "cached_input_per_million": 0.0, "output_per_million": 0.0}
+  }
+}
+```
+
+The zeros above are placeholders for the shape: **the factory ships no prices and never supplies one**. The maintainer writes the figures from the provider's price list. Each key is `<provider>/<model>` (a provider named under `providers`; `<provider>/default` for a candidate that names no model) and every one of the three prices is required, so none is assumed. `currency` is a code such as `USD` or `ZAR` and defaults to `USD`; it only labels the figures. A bad section (a missing or negative price, an unknown provider, an unknown key) makes the policy invalid with every reason listed; a routed model without a price, or a price no route names, is a warning.
+
+With prices, the job summary table gains an `Estimated cost` column, run comments say `estimated cost`, and the [ledger](ledger.md#token-usage-and-estimated-cost) shows an estimate next to the cost a provider reports. The estimate is `input * input_per_million + cached input * cached_input_per_million + output * output_per_million`, in millions of tokens, where *input* is the input that was not served from the prompt cache. Cache writes (a Claude figure) are priced as input because the policy carries no separate price for them. A run with no token figures, or whose model has no price, shows `unavailable` rather than a number. It is an estimate from the CLI's own counts: a subscription login is billed differently and the real invoice is the authority.
 
 ## Evaluation
 
@@ -300,6 +317,8 @@ Recorded by the maintainer on 2026-12-10 on the issue ([DarkFactory#12](https://
     [-c model_reasoning_effort=<effort>]               only when the candidate names an effort
     -                                                  the brief on stdin
 ```
+
+`--json` (DarkFactory#21) follows `--ephemeral`: stdout becomes a JSON-lines event stream, from which the executor reads the token usage of the `turn.completed` events (`input_tokens`, `cached_input_tokens`, `output_tokens`, `reasoning_output_tokens`) and the text of the last `agent_message` item, which stays the run's `output`. `input_tokens` includes the cached ones; the project's shape (`details.usage`) subtracts them so that `input_tokens` is the uncached input, `cache_read_input_tokens` the cached input and `output_tokens` the output, as for Claude. The numbers as reported are kept in `details.codex_usage`. A stream without usage leaves the run without token figures (`unavailable`), never zero. The event schema was taken from the Codex source (`codex-rs/exec/src/exec_events.rs`) and the non-interactive documentation; **no real `codex exec --json` run was made**, so the exact event order, whether `output_tokens` already includes the reasoning tokens (the executor assumes it does, as in the Responses API) and the behaviour of stderr under `--json` are unverified until the first real run.
 
 The brief is on stdin, the working directory is the isolated clone (inherited, no `-C`, so it works through a launcher), the output is captured in the log directory (`<repo>-<n>-a<attempt>[-r<repair>]-codex.out.txt`, and `-t2`, `-t3` for a second run of the same attempt) and the time cap is the route's `budget.minutes`. `CODEX_API_KEY` is removed from the subagent's environment. The executor refuses to run (an `ExecutorError`, reported as a run that could not start) if the arguments, the launcher or the extra arguments contain `--dangerously-bypass-approvals-and-sandbox`, `--yolo`, `--full-auto`, `danger-full-access`, a missing or second `-s`, an approval policy other than `never`, a `sandbox_mode` or writable-root override, or `--add-dir`. Preflight (`codex --version`, `codex exec --help` for the flags it needs, `codex login status`) feeds the router's availability as `cli-missing` or `not-logged-in`; no credential file is read and none is printed.
 

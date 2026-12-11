@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-FLAGS = "--sandbox --model --config --color --skip-git-repo-check --ephemeral --output-last-message"
+FLAGS = "--sandbox --model --config --color --skip-git-repo-check --ephemeral --output-last-message --json"
 
 
 def git(*args):
@@ -88,6 +88,26 @@ def main() -> int:
         git("add", "notes/hello.txt")
         git("commit", "-m", "Add hello note")
         git("push", "origin", "HEAD:master")
+    if "--json" in args:
+        events = [{"type": "thread.started", "thread_id": "stub-thread"}, {"type": "turn.started"},
+                  {"type": "item.completed", "item": {"id": "item_0", "type": "reasoning", "text": "thinking"}},
+                  {"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": "Status: In Review"}}]
+        usage = os.environ.get("STUB_USAGE", "")
+        if usage == "none":
+            events.append({"type": "turn.completed"})
+        else:
+            u = {"input_tokens": 24763, "cached_input_tokens": 24448, "output_tokens": 122, "reasoning_output_tokens": 0}
+            if usage == "missing-cached":
+                del u["cached_input_tokens"]
+            elif usage == "bad":
+                u["cached_input_tokens"] = 99999
+            elif usage.startswith("{"):
+                u = json.loads(usage)
+            events.append({"type": "turn.completed", "usage": u})
+        for ev in events:
+            print(json.dumps(ev))
+        print("tokens used\n1,234", file=sys.stderr)
+        return 0
     print("Status: In Review")
     print("tokens used\n1,234", file=sys.stderr)
     return 0

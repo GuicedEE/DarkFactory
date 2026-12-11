@@ -50,6 +50,7 @@ from typing import Callable
 
 from darkfactory import router as rt
 from darkfactory import scenario as scen
+from darkfactory import usage as use
 from darkfactory.runners import RunnerInfo, runner_from_env
 from darkfactory.executor import Executor, RunRequest, RunResult
 from darkfactory.ops import Ops
@@ -520,6 +521,11 @@ class Orchestrator:
         self.stop_reason: str | None = None
         self.start_fields: dict = {}                 # extra fields of the run_start event (the drive adds the generation)
         self._author_routes: dict[str, tuple[Item, "rt.Route"]] = {}
+        # DarkFactory#21: what each run used (provider, model, effort, tokens, duration), reported in the job summary and in
+        # the comments. Prices come from the routing policy; without any, no cost is shown.
+        self.runlog = use.RunLog(router.policy.pricing if router else None, router.policy.currency if router else "USD",
+                                 runner.kind if runner else None)
+        self._facts: dict[tuple[str, int], use.RunFacts] = {}
         self.report = RunReport()
         self._clone_root = plan.clone_root or str(Path(tempfile.gettempdir()) / "darkfactory-clones")
         self._pass = 0
@@ -871,6 +877,8 @@ class Orchestrator:
                 self._route_hold(c.key, final_route)
                 continue
             self._post_delivered_scenario(it, run, result)
+            facts = self.runlog.add(result, key=c.key, role="scenario_author", attempt=run.attempt,
+                                    route=final_route or run.request.route)
             comments = self._comments(it)
             tip, tip_error = None, ""
             try:
@@ -882,14 +890,17 @@ class Orchestrator:
             if verdict.outcome != "failed" and status != READY:
                 verdict = scen.AuthorVerdict("failed", f"the status is {status}, not Ready, after the scenario author run "
                                                        "(the author must not change it)", verdict.record)
+            facts.outcome = verdict.outcome
             self._event("scenario_author_done", issue=c.key, attempt=run.attempt, outcome=verdict.outcome, reason=verdict.reason,
                         ok=result.ok, exit_code=result.exit_code, timed_out=result.timed_out, error=result.error,
                         elapsed_s=round(result.elapsed_s, 2), base_sha=run.base_sha, head_sha=tip,
                         scenario_sha=verdict.record.sha or None, skip_rule=verdict.record.rule or None,
-                        details=result.details, clone_kept=result.clone_kept, output_tail=result.output[-500:])
+                        details=result.details, clone_kept=result.clone_kept, output_tail=result.output[-500:],
+                        **({"estimated_cost_usd": round(facts.cost, 6)} if facts.cost is not None else {}))
             self.report.authored[c.key] = verdict.outcome
             if verdict.outcome == "failed":
-                self.ops.comment(it.repo, it.number, scen.failure_comment(c.key, it.number, run.attempt, verdict, run, result))
+                self.ops.comment(it.repo, it.number, scen.failure_comment(c.key, it.number, run.attempt, verdict, run, result)
+                                 + f"\n\n{self.runlog.line(facts)}")
                 reason = f"the scenario author left neither a scenario nor a skip: {verdict.reason}"
                 self._author_failed[c.key] = f"no scenario and no skip: {reason} (no implementer is started)"
                 self._hold(c.key, [reason])
@@ -897,7 +908,8 @@ class Orchestrator:
             what = "a scenario" if verdict.outcome == "scenario" else f"a skip ({verdict.record.rule})"
             self.ops.comment(it.repo, it.number, f"{scen.format_author_marker(c.key, run.attempt, 'finished', verdict.outcome)}\n"
                              f"Dark Factory orchestrator: scenario author attempt {run.attempt} finished and recorded {what}: "
-                             f"{verdict.record.line}. The implementer is dispatched next." + (f" ({verdict.reason})" if verdict.reason else ""))
+                             f"{verdict.record.line}. The implementer is dispatched next." + (f" ({verdict.reason})" if verdict.reason else "")
+                             + f"\n\n{self.runlog.line(facts)}")
             self.log(f"  {c.key} scenario author attempt {run.attempt}: {verdict.outcome}")
             fresh, problems, _ = self._consider(it, READY)
             if fresh is None:
@@ -1042,8 +1054,10 @@ class Orchestrator:
     def _blocked_comment(self, c: Candidate, reason: str, result: RunResult) -> str:
         kept = f" The clone was kept at {result.clone_kept}." if result.clone_kept else ""
         tail = f"\n\nLast output:\n```\n{result.output[-1500:]}\n```" if result.output else ""
+        ran = self.runlog.line(self._facts.get((c.key, c.attempt)))
+        ran = f"\n{ran}" if ran else ""
         return (f"## Blocked on #{c.item.number}\n\n"
-                f"**Attempted:** the orchestrator dispatched a subagent (attempt {c.attempt}, base `{c.base_sha}`).\n"
+                f"**Attempted:** the orchestrator dispatched a subagent (attempt {c.attempt}, base `{c.base_sha}`).{ran}\n"
                 f"**Stopped by:** {reason}.{tail}\n"
                 f"**Needed:** the maintainer inspects the issue and the repository, then returns the issue to Ready "
                 f"(a new attempt is recorded) or resolves it. Dependent issues are not dispatched.\n\n"
@@ -1052,9 +1066,14 @@ class Orchestrator:
 
     def _finish(self, c: Candidate, result: RunResult) -> IssueOutcome:
         it = c.item
+        facts = None
+        if not (c.route is not None and c.route.held):          # a held run never started: nothing to report
+            facts = self.runlog.add(result, key=c.key, role="implementer", attempt=c.attempt, route=c.route)
+            self._facts[(c.key, c.attempt)] = facts
         self._event("executor_finished", issue=c.key, attempt=c.attempt, ok=result.ok, exit_code=result.exit_code,
                     timed_out=result.timed_out, error=result.error, elapsed_s=round(result.elapsed_s, 2),
                     details=result.details, clone_kept=result.clone_kept, output_tail=result.output[-500:],
+                    **({"estimated_cost_usd": round(facts.cost, 6)} if facts and facts.cost is not None else {}),
                     **(c.route.attrs() if c.route and not c.route.held else {}))
         if c.route is not None and c.route.held:
             return self._release(c, result)
@@ -1137,7 +1156,9 @@ class Orchestrator:
                          f"<!-- dark-factory:delivery issue={c.key} attempt={c.attempt} sha={delivery.get('head_sha')} -->\n"
                          f"Dark Factory executor delivery for attempt {c.attempt}: committed and pushed "
                          f"`{delivery.get('head_sha')}` to `{delivery.get('branch')}` (no force; verified on origin; base "
-                         f"`{delivery.get('base_sha')}`), outside the subagent's sandbox.\n\nFiles committed:{files}")
+                         f"`{delivery.get('base_sha')}`), outside the subagent's sandbox.\n\n"
+                         + (self.runlog.line(self._facts.get((c.key, c.attempt))) + "\n\n")
+                         + f"Files committed:{files}")
 
     def _release(self, c: Candidate, result: RunResult) -> IssueOutcome:
         """A routed run that could not start and has no other candidate to go to: back to Ready, held, not failed. The run
@@ -1227,7 +1248,8 @@ class Orchestrator:
                           runner=lambda req, r: self._route_run(req, it, "diagnoser", r))
         repairer = Repairer(self.ops, self.executor, limit=self.repair_attempts,
                             tip=lambda url: resolve_base(self.git, url)[1], guard=self.repair_guard,
-                            work_dir=str(Path(self._clone_root) / "repair-guard"), event=self._event, log=self.log, **routed)
+                            work_dir=str(Path(self._clone_root) / "repair-guard"), event=self._event, log=self.log,
+                            runlog=self.runlog, **routed)
         r = repairer.repair(t, failure, lambda: self._recheck(c, result), lambda info: self._repair_brief(c, info))
         if r.fixed:
             return IssueOutcome(c.key, c.attempt, "review", r.detail, result.elapsed_s, "pass")
@@ -1236,8 +1258,13 @@ class Orchestrator:
 
     def _record(self, c: Candidate, o: IssueOutcome) -> IssueOutcome:
         marker_outcome = {"review": "review", "done": "review", "blocked": "blocked", "failed": "failed"}[o.outcome]
+        facts = self._facts.get((c.key, c.attempt))
+        if facts is not None:
+            facts.outcome = o.outcome
+        ran = self.runlog.line(facts)
         self.ops.comment(c.item.repo, c.item.number, f"{format_marker(c.key, c.attempt, 'finished', marker_outcome)}\n"
-                         f"Dark Factory orchestrator: attempt {c.attempt} finished with outcome {marker_outcome}.")
+                         f"Dark Factory orchestrator: attempt {c.attempt} finished with outcome {marker_outcome}."
+                         + (f"\n\n{ran}" if ran else ""))
         self.report.outcomes[c.key] = o
         self._event("issue_finished", issue=c.key, attempt=c.attempt, outcome=o.outcome, detail=o.detail,
                     elapsed_s=round(o.elapsed_s, 2))

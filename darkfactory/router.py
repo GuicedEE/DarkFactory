@@ -37,6 +37,7 @@ from typing import Callable, Sequence
 
 from darkfactory.executor import (TOOL_PROFILES, ClaudeExecutor, Executor, ExecutorError, RunRequest, RunResult,
                                   assert_no_bypass)
+from darkfactory.usage import Price, parse_pricing
 
 ROLES = ("implementer", "scenario_author", "verifier", "diagnoser")
 CHECKING_SIDE = frozenset({"scenario_author", "verifier"})
@@ -46,7 +47,7 @@ SKIP_REASONS = ("provider-disabled", "no-permission-profile", "profile-not-appro
                 "model-not-accessible", "quota-exhausted", "independence-model", "independence-provider")
 DEFAULT_USD = 5.0     # the claude spend cap when a route names no usd budget
 
-_TOP = {"version", "description", "providers", "permission_profiles", "independence", "defaults", "rules"}
+_TOP = {"version", "description", "providers", "permission_profiles", "independence", "defaults", "rules", "pricing"}
 _PROVIDER = {"cli", "login", "enabled", "launcher"}
 _INDEPENDENCE = {"require", "prefer_different_provider"}
 _RULE = {"id", "match", "route", "note"}
@@ -118,6 +119,8 @@ class Policy:
     rules: list[Rule]
     description: str = ""
     warnings: list[str] = field(default_factory=list)
+    pricing: dict[str, Price] = field(default_factory=dict)    # DarkFactory#21: "provider/model" -> price per million tokens; empty: no cost shown
+    currency: str = "USD"
 
 
 def _is_num(v) -> bool:
@@ -361,11 +364,24 @@ def validate_policy(d, source: str = "routing policy") -> Policy:
         spec = _check_route(r.get("route"), w, providers, profiles, problems, warnings)
         if spec and isinstance(r.get("match"), dict):
             rules.append(Rule(rid, dict(r["match"]), spec, r.get("note", "")))
+    currency, pricing = parse_pricing(d.get("pricing"), set(providers), problems)
     if problems:
         raise PolicyError(problems, source)
-    pol = Policy(providers, profiles, require, prefer, defaults, rules, str(d.get("description", "")), warnings)
+    pol = Policy(providers, profiles, require, prefer, defaults, rules, str(d.get("description", "")), warnings, pricing, currency)
     pol.warnings += dead_rules(rules)
+    pol.warnings += _unpriced_models(pol)
     return pol
+
+
+def _unpriced_models(pol: Policy) -> list[str]:
+    """With a pricing section, say which routed models have no price (their cost reads unavailable) and which prices no
+    candidate uses (probably a typo). A policy without prices says nothing."""
+    if not pol.pricing:
+        return []
+    used = {c.label for spec in [*pol.defaults.values(), *(r.route for r in pol.rules)] for c in spec.candidates}
+    out = [f"pricing: no price for {m}; its cost is shown as unavailable" for m in sorted(used - set(pol.pricing))]
+    out += [f"pricing: {m} is priced but no route names it" for m in sorted(set(pol.pricing) - used)]
+    return out
 
 
 def load_policy(path: str | Path) -> Policy:

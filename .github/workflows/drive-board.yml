@@ -293,6 +293,9 @@ jobs:
 
       - name: Install the Codex CLI
         if: env.DF_BLOCKED != 'true'
+        # Deliberately not cached (DarkFactory#21, docs/actions.md#caching-measured-and-what-is-not-cached): this step took 6 s in
+        # each of three hosted runs, of which at most 1 to 2 s is the download a cache could save, about what restoring a 171 MB
+        # cache costs. Never cache ~/.codex, ~/.config/gh, git credentials or the App token.
         env:
           CODEX_VERSION: ${{ inputs.codex-version }}
         run: |

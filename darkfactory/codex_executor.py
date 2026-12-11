@@ -2,7 +2,7 @@
 
 DarkFactory#12, docs/routing.md. The command line, with the brief on stdin (``-``)::
 
-    [launcher...] codex exec --color never --ephemeral -s <read-only|workspace-write>
+    [launcher...] codex exec --color never --ephemeral --json -s <read-only|workspace-write>
         -c approval_policy=never [-c sandbox_workspace_write.network_access=true]
         [-m <model>] [-c model_reasoning_effort=<effort>] [--skip-git-repo-check] -
 
@@ -15,6 +15,10 @@ DarkFactory#12, docs/routing.md. The command line, with the brief on stdin (``-`
 * ``launcher`` is a prefix such as ``["wsl", "-d", "Ubuntu", "--"]`` that runs the CLI inside WSL2. On native Windows the
   Codex sandbox cannot run shell commands non-interactively (see the evidence on DarkFactory#12), so delivery roles that
   run git, gh and builds need that, or another provider. The working directory is inherited, not passed with ``-C``.
+* ``--json`` makes stdout a stream of JSON events (DarkFactory#21). The executor reads the token usage from the ``usage`` of
+  the ``turn.completed`` events (:mod:`darkfactory.usage`) and keeps the text of the last ``agent_message`` as the run's
+  ``output``, which is what the final report was before. Without usage in the stream the run has no token figures
+  (``unavailable``); it is never recorded as zero.
 * ``preflight`` runs ``codex --version``, ``codex login status`` and ``codex exec --help`` (no model call). No credential
   file is read and no credential is printed or passed on: ``CODEX_API_KEY`` is removed from the subagent's environment.
 
@@ -41,11 +45,12 @@ import subprocess
 import time
 
 from darkfactory import delivery as dlv
+from darkfactory import usage as use
 from darkfactory.executor import (ExecutorError, RunRequest, RunResult, _Procs, _log_stem, _rmtree, assert_no_bypass,
                                   finish_clone, prepare_clone, subagent_env, tail)
 
 SANDBOXES = ("read-only", "workspace-write")
-REQUIRED_EXEC_FLAGS = ("--sandbox", "--model", "--config", "--color", "--skip-git-repo-check", "--ephemeral")
+REQUIRED_EXEC_FLAGS = ("--sandbox", "--model", "--config", "--color", "--skip-git-repo-check", "--ephemeral", "--json")
 
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$")
 _EFFORT_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -136,7 +141,8 @@ def codex_argv(*, codex_cmd: list[str], launcher: list[str] = (), sandbox: str, 
                extra_args: list[str] = ()) -> list[str]:
     """The full command line (the brief goes in on stdin). Raises :class:`ExecutorError` for anything not allowed."""
     _check_options(sandbox, network_access, model, effort)
-    argv = [*launcher, *codex_cmd, "exec", "--color", "never", "--ephemeral", "-s", sandbox, "-c", "approval_policy=never"]
+    argv = [*launcher, *codex_cmd, "exec", "--color", "never", "--ephemeral", "--json", "-s", sandbox, "-c",
+            "approval_policy=never"]
     if network_access:
         argv += ["-c", "sandbox_workspace_write.network_access=true"]
     if model:
@@ -276,8 +282,23 @@ class CodexExecutor:
         m = re.search(r"tokens used\s*[:\n]\s*([\d,]+)", err, re.I)
         if m:
             details["tokens_used"] = int(m.group(1).replace(",", ""))
+        stream = use.parse_codex_events(out)
+        details["json_events"] = stream.events
+        if stream.thread_id:
+            details["thread_id"] = stream.thread_id
+        if stream.errors:
+            details["reported_errors"] = stream.errors
+        reported = use.from_codex(stream.usage)
+        if reported:
+            details["usage"] = reported                # the project's token shape (darkfactory.usage)
+            details["codex_usage"] = stream.usage      # exactly what the CLI reported, summed over its turns
+        raw_out = out
+        if stream.last_message is not None:
+            out = stream.last_message                  # the final report, as stdout was before --json
+        elif stream.events:
+            out = "\n".join(stream.errors)             # events but no report: the errors it did report, not JSON noise
         ok = code == 0 and not timed_out
-        text = out + "\n" + err
+        text = raw_out + "\n" + err                   # the events too: a start failure is reported as an `error` event
         if not ok and not timed_out:
             if _MODEL_REFUSED.search(text):
                 details["unavailable"] = {"reason": "model-not-accessible", "detail": tail(_first_line(text, _MODEL_REFUSED), 300)}

@@ -653,7 +653,7 @@ class Repairer:
     def __init__(self, ops, executor: Executor, *, limit: int, tip: Callable[[str], str],
                  guard: Callable[[Target, str, str], GuardReport] | None = None, work_dir: str | None = None,
                  event: EventFn | None = None, log: Callable[[str], None] = lambda s: None,
-                 route: Callable[[Target], object] | None = None, runner: Callable | None = None):
+                 route: Callable[[Target], object] | None = None, runner: Callable | None = None, runlog=None):
         if limit < 1:
             raise ValueError("limit must be at least 1")
         self.ops, self.executor, self.limit, self.tip = ops, executor, limit, tip
@@ -663,6 +663,9 @@ class Repairer:
         # Routing (docs/routing.md): ``route(target)`` returns the diagnoser's Route for the next attempt and ``runner(request,
         # route)`` runs it, returning (result, final route). Both None: the executor is used directly, as before.
         self._route, self._runner = route, runner
+        # DarkFactory#21: a :class:`darkfactory.usage.RunLog`. Each diagnosing run is added to it and named, with its
+        # tokens and duration, in the attempt comment. None: nothing is added (the comment is as before).
+        self._runlog = runlog
 
     def guard(self, t: Target, pre: str, post: str) -> GuardReport:
         if self._guard:
@@ -742,6 +745,7 @@ class Repairer:
                         detail=rec.still_failing)
             self.log(f"  repair {t.key} attempt {k} ({ordinal} of {self.limit}): held, no provider")
             return rec, None, "error"
+        facts = self._runlog.add(result, key=t.key, role="diagnoser", attempt=k, route=route) if self._runlog else None
         report = parse_report(result.output)
         rec.diagnosed = one_line(report.get("diagnosis", ""), 500)
         rec.changed = one_line(report.get("changed", ""), 500)
@@ -792,11 +796,15 @@ class Repairer:
                     rec.still_failing = one_line(f"the {verdict.source} could not decide ({verdict.outcome}): {verdict.log[-200:]}", 400)
         if not rec.diagnosed:
             rec.diagnosed = one_line(report.get("needed") or "the subagent did not state a diagnosis", 300)
-        self.ops.comment(t.repo, t.number, self._attempt_comment(t, rec, ordinal, pre, post, guard, result, verdict))
+        if facts is not None:
+            facts.outcome = rec.result
+        self.ops.comment(t.repo, t.number, self._attempt_comment(t, rec, ordinal, pre, post, guard, result, verdict, facts))
         self._event("repair_attempt", issue=t.key, attempt=k, ordinal=ordinal, limit=self.limit, result=rec.result,
                     base_sha=pre, head_sha=post, files=guard.files if guard else [],
                     violations=[v.kind for v in guard.violations] if guard else [], elapsed_s=round(result.elapsed_s, 2),
-                    detail=rec.still_failing, **(route.attrs() if route is not None else {}))
+                    detail=rec.still_failing, **(route.attrs() if route is not None else {}),
+                    **({"usage": facts.usage} if facts is not None and facts.usage else {}),
+                    **({"estimated_cost_usd": round(facts.cost, 6)} if facts is not None and facts.cost is not None else {}))
         self.log(f"  repair {t.key} attempt {k} ({ordinal} of {self.limit}): {rec.result}")
         return rec, verdict, stop
 
@@ -806,7 +814,7 @@ class Repairer:
         return " | ".join(lines[:3]) or (log or "").strip()[-300:]
 
     # -- comments
-    def _attempt_comment(self, t, rec: AttemptRecord, ordinal, pre, post, guard, result: RunResult, verdict) -> str:
+    def _attempt_comment(self, t, rec: AttemptRecord, ordinal, pre, post, guard, result: RunResult, verdict, facts=None) -> str:
         delivery_status = (result.details.get("delivery") or {}).get("status")
         changed = "nothing was pushed" if post in (None, pre) else "see the commits below"
         if delivery_status == FAILED:
@@ -834,7 +842,10 @@ class Repairer:
                 parts += ["", "Guard violations (the diff between the two revisions):", neutralise(guard.summary())]
             for n in guard.notes[:5]:
                 parts.append(f"Note: {n}")
-        parts += ["", f"Executor: ok={result.ok}, exit={result.exit_code}, elapsed {result.elapsed_s:.0f}s.", "<!-- /dark-factory:repair -->"]
+        parts += ["", f"Executor: ok={result.ok}, exit={result.exit_code}, elapsed {result.elapsed_s:.0f}s."]
+        if facts is not None:
+            parts.append(self._runlog.line(facts))
+        parts.append("<!-- /dark-factory:repair -->")
         return "\n".join(parts)
 
     def _escalate(self, t: Target, done: list[AttemptRecord], failure: Verdict, reason: str, why: str) -> RepairResult:

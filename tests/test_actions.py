@@ -249,6 +249,18 @@ class WorkflowInvariantTests(unittest.TestCase):
             self.assertNotIn("gh pr create", text)
             self.assertNotRegex(text, r"\bgh pr\b")
 
+    def test_nothing_that_holds_a_credential_is_ever_cached(self):
+        """DarkFactory#21: the install step is deliberately not cached (docs/actions.md). Should a cache ever be added (a
+        `actions/cache` step or a `cache:` input of a setup action), what it names must not be the Codex home, the gh
+        configuration, git credentials or the App token."""
+        forbidden = (".codex", ".config/gh", "git-credentials", "app_token", "app-token", "steps.app.outputs.token")
+        lines = self.text.splitlines()
+        for i, line in enumerate(lines):
+            if re.search(r"uses:\s*actions/cache", line) or re.match(r"\s*cache(-dependency-path)?\s*:", line):
+                block = "\n".join(lines[i:i + 12]).lower()
+                for word in forbidden:
+                    self.assertNotIn(word, block, f"line {i + 1}: a cache names {word}")
+
     def test_no_bypass_flags(self):
         for text in (self.text, self.caller):
             for flag in ("--dangerously", "--yolo", "--full-auto", "danger-full-access", "bypassPermissions"):
