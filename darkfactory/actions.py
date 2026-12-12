@@ -35,13 +35,13 @@ BLOCKED_EXIT = 3
 STAGES = ("pre", "tools", "executor")
 # Every secret the workflow may name. Anything else, or `secrets: inherit`, is refused by check_workflow/check_caller.
 APP_SECRETS = {"DARK_FACTORY_APP_ID": "DF_HAS_APP_ID", "DARK_FACTORY_APP_PRIVATE_KEY": "DF_HAS_APP_KEY"}
-ALLOWED_SECRETS = ("DARK_FACTORY_APP_ID", "DARK_FACTORY_APP_PRIVATE_KEY", "CODEX_API_KEY", "GITHUB_TOKEN")
+CODEX_AUTH_SECRETS = {"api-key": "CODEX_API_KEY", "access-token": "CODEX_ACCESS_TOKEN"}
+ALLOWED_SECRETS = (*APP_SECRETS, *CODEX_AUTH_SECRETS.values(), "GITHUB_TOKEN")
 TOOLS_PRE = ("git", "gh", "node", "npm")
 TOOLS_AFTER_INSTALL = ("codex", "bwrap")
 MIN_PYTHON = (3, 11)
 # Repository variables the workflow may read (a variable is not a secret, but the set is still closed).
-ALLOWED_VARS = ("DARK_FACTORY_RUNNER_LABELS", "DARK_FACTORY_PAUSED")
-EXECUTOR_SECRET = "CODEX_API_KEY"
+ALLOWED_VARS = ("DARK_FACTORY_RUNNER_LABELS", "DARK_FACTORY_PAUSED", "DARK_FACTORY_CODEX_AUTH")
 MARKER = "dark-factory:actions-blocked"
 # Strings that must never appear in a workflow file: the bypass flags of executor.BYPASS_ARGS plus the other spellings.
 FORBIDDEN_STRINGS = tuple(dict.fromkeys((*BYPASS_ARGS, "--dangerously", "--yolo", "--full-auto", "danger-full-access",
@@ -90,8 +90,8 @@ def preflight(env: Mapping[str, str], which: Callable[[str], str | None] = shuti
     lacks one is reported before any issue starts.
     ``tools`` (after the Codex CLI and bubblewrap are installed): codex and bwrap on PATH, and the routing policy and plan
     files named by ``DF_ROUTING_PATH`` and ``DF_PLAN_PATH`` (the plan is optional).
-    ``executor`` (inside the one step that holds the key): ``CODEX_API_KEY`` is set and not blank. Only whether it is
-    set is looked at; the value is not printed or returned.
+    ``executor`` (inside the step that holds the credentials): the secret selected by the authentication mode is set
+    and not blank. The value is not printed or returned.
 
     When an *approved* route of the routing policy uses Freehand (DarkFactory#22), ``tools`` also names what stops it: a
     runner that is not an ephemeral GitHub-hosted Linux one (kind ``runner``), a missing or different Freehand than the pinned
@@ -141,8 +141,12 @@ def preflight(env: Mapping[str, str], which: Callable[[str], str | None] = shuti
         if routing and exists(routing):
             problems += [Problem(k, n, d) for k, n, d in freehand_problems(routing, env, which)]
     else:
-        if not (env.get(EXECUTOR_SECRET) or "").strip():
-            problems.append(Problem("secret", EXECUTOR_SECRET, "not set for this workflow; the Codex executor cannot log in without it"))
+        mode = env.get("DF_CODEX_AUTH", "api-key")
+        secret = CODEX_AUTH_SECRETS.get(mode)
+        if secret is None:
+            problems.append(Problem("input", "codex-auth", "expected api-key or access-token"))
+        elif not (env.get(secret) or "").strip():
+            problems.append(Problem("secret", secret, "not set for this workflow; the Codex executor cannot log in without it"))
     return problems
 
 
@@ -337,13 +341,13 @@ def _steps(text: str, job: str = "drive") -> tuple[str, list[str]]:
     return head, blocks
 
 
-_MAPPING_LINE = re.compile(r"^\s+(" + "|".join(("DARK_FACTORY_APP_ID", "DARK_FACTORY_APP_PRIVATE_KEY", "CODEX_API_KEY"))
+_MAPPING_LINE = re.compile(r"^\s+(" + "|".join((*APP_SECRETS, *CODEX_AUTH_SECRETS.values()))
                            + r"):\s*\$\{\{\s*(secrets|vars)\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}\s*$", re.M)
 
 
 def secret_mapping(text: str) -> dict[str, tuple[str, str]]:
-    """How a caller maps the three inputs of the reusable workflow to the names its repository really has (DarkFactory#16):
-    ``{"DARK_FACTORY_APP_ID": ("vars", "GUICED_AGENT_APP_ID"), ...}``. Only the three workflow names are read, and only
+    """How a caller maps the reusable workflow's credentials to its own names (DarkFactory#16):
+    ``{"DARK_FACTORY_APP_ID": ("vars", "GUICED_AGENT_APP_ID"), ...}``. Only known workflow names are read, and only
     from lines of the form ``NAME: ${{ secrets.X }}`` or ``NAME: ${{ vars.X }}``. Names only: no value is involved."""
     return {m.group(1): (m.group(2), m.group(3)) for m in _MAPPING_LINE.finditer(text)}
 
@@ -446,8 +450,9 @@ def _successor_violations(text: str) -> list[str]:
         bad.append("the `successor` job must run on a GitHub-hosted runner")
     if re.search(r"^    concurrency:", successor, re.M):
         bad.append("the `successor` job must not set a concurrency group (the board's group belongs to `drive`)")
-    if EXECUTOR_SECRET in successor:
-        bad.append(f"the `successor` job must not see {EXECUTOR_SECRET}")
+    for secret in CODEX_AUTH_SECRETS.values():
+        if secret in successor:
+            bad.append(f"the `successor` job must not see {secret}")
     writes = re.findall(r"permission-([\w-]+):\s*write", successor)
     if writes != ["actions"]:
         bad.append(f"the `successor` token may ask for `actions: write` only, not {writes}")
@@ -479,16 +484,20 @@ def check_workflow(text: str) -> list[str]:
     head, steps = _steps(text)
     if not steps:
         bad.append("has no steps")
-    holders = [s for s in steps if EXECUTOR_SECRET in s]
-    if len(holders) != 1:
-        bad.append(f"{EXECUTOR_SECRET} must appear in exactly one step (found {len(holders)})")
-    elif not re.search(r"^\s{8}id:\s*executor\s*$", holders[0], re.M):
-        bad.append(f"{EXECUTOR_SECRET} appears in a step other than the one with `id: executor`")
-    elif not re.search(rf"^\s{{10}}{EXECUTOR_SECRET}:\s*\$\{{\{{\s*secrets\.{EXECUTOR_SECRET}\s*\}}\}}\s*$", holders[0], re.M):
-        bad.append(f"the executor step does not pass {EXECUTOR_SECRET} in its own `env:`")
-    for line in head.splitlines():
-        if EXECUTOR_SECRET in line and not re.match(rf"^\s{{6}}{EXECUTOR_SECRET}:\s*$", line):
-            bad.append(f"{EXECUTOR_SECRET} is used outside the workflow_call declaration and the executor step: {line.strip()}")
+    for secret in CODEX_AUTH_SECRETS.values():
+        env_value = f"secrets.{secret}"
+        if secret == CODEX_AUTH_SECRETS["access-token"]:
+            env_value = f"inputs.codex-auth == 'access-token' && {env_value} || ''"
+        holders = [s for s in steps if secret in s]
+        if len(holders) != 1:
+            bad.append(f"{secret} must appear in exactly one step (found {len(holders)})")
+        elif not re.search(r"^\s{8}id:\s*executor\s*$", holders[0], re.M):
+            bad.append(f"{secret} appears in a step other than the one with `id: executor`")
+        elif not re.search(rf"^\s{{10}}{secret}:\s*\$\{{\{{\s*{re.escape(env_value)}\s*\}}\}}\s*$", holders[0], re.M):
+            bad.append(f"the executor step does not pass {secret} in its own `env:`")
+        for line in head.splitlines():
+            if secret in line and not re.match(rf"^\s{{6}}{secret}:\s*$", line):
+                bad.append(f"{secret} is used outside the workflow_call declaration and the executor step: {line.strip()}")
     default = re.search(r"^      darkfactory-ref:\s*\n(?:        .*\n)*?        default:\s*(.*?)\s*$", text, re.M)
     if not default or default.group(1) not in ('""', "''"):
         bad.append("the `darkfactory-ref` input must default to an empty string (no branch default; preflight names the empty value)")
@@ -496,7 +505,7 @@ def check_workflow(text: str) -> list[str]:
 
 
 def check_caller(text: str, allow_unpinned: bool = False) -> list[str]:
-    """Violations of the caller template's invariants. A caller may map the three workflow inputs to differently named
+    """Violations of the caller template's invariants. A caller may map workflow credentials to differently named
     repository secrets or variables (``secret_mapping``); exactly those mapped names are allowed, nothing else. Every ``uses:`` must be
     a full commit SHA and the ``darkfactory-ref`` input must be the same ref as the reusable workflow's (DarkFactory#17);
     ``allow_unpinned`` (``adopt init --allow-unpinned``) lifts the SHA requirement only, never the match."""

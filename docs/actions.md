@@ -48,6 +48,7 @@ The workflow never creates a secret, variable, permission or ruleset. These are 
 | `DARK_FACTORY_APP_ID` | Actions secret (its value is the App's **client id**) | the calling repository, or the organisation secret shared with it | maintainer |
 | `DARK_FACTORY_APP_PRIVATE_KEY` | Actions secret (PEM, from the App settings) | same | maintainer |
 | `CODEX_API_KEY` | Actions secret; the existing organisation secret | same | maintainer |
+| `CODEX_ACCESS_TOKEN` | Optional Actions secret assigned to the calling repository | same | workspace token administrator |
 
 The caller passes each secret by name (`secrets:`), never `secrets: inherit`. To undo: delete the secret, or remove it from the caller. A repository without them gets a Blocked report, not a failing loop.
 
@@ -201,7 +202,7 @@ A preflight reports every missing tool, secret, input and file **by name** befor
 | --- | --- |
 | `pre` (before the token) | `board`, `board-owner`, `DARK_FACTORY_APP_ID`, `DARK_FACTORY_APP_PRIVATE_KEY` (as presence flags, the values never reach the step), `git`, `gh`, `node`, `npm`, `python` (3.11 or later), and `sudo` only when needed |
 | `tools` (after the installs) | `codex`, `bwrap`, the routing policy file and the plan file |
-| `executor` (inside the one step that holds the key) | `CODEX_API_KEY` is set |
+| `executor` (inside the step that holds the credentials) | The secret required by `codex-auth` is set |
 
 If something is missing the job ends **green** with an error annotation per problem and a step summary, skips every later step, and, when `tracking-issue` is set, posts one Blocked-style comment (Attempted, Stopped by, Needed) on that issue, once per set of problems (a hidden marker is compared, so the 15-minute poll does not repeat it). Before the App token exists the comment is posted with the workflow's own `GITHUB_TOKEN` (hence `issues: write` in the caller); afterwards as the App. A failed run every 15 minutes would send notifications forever; a green run with an annotation does not. The cost is that a misconfigured repository is quiet apart from the annotation, so set `tracking-issue`.
 
@@ -211,7 +212,11 @@ If something is missing the job ends **green** with an error annotation per prob
 
 ## How Codex gets its key
 
-The orchestrator withholds `CODEX_API_KEY` from every subagent. The `executor` step is the only step that has it in its environment: it runs `printenv CODEX_API_KEY | codex login --with-api-key` and then the orchestrator. The login stores the key in the runner user's Codex home. Consequences, stated plainly:
+The reusable workflow defaults to `codex-auth: api-key` and uses `CODEX_API_KEY`. A caller can select `codex-auth: access-token` and pass a dedicated [ChatGPT workspace Codex access token](https://learn.chatgpt.com/docs/enterprise/access-tokens) as `CODEX_ACCESS_TOKEN`. Access-token login uses a temporary Codex home for the executor step. The workflow deletes that home when the step exits. A missing or rejected credential stops the selected mode. The executor starts coding subprocesses without the raw credential environment variables.
+
+Callers can opt into `auth-check: true` for a read-only model request on GitHub-hosted Linux. This skips the board, the App installation token and the caller repository checkout. The job succeeds only if Codex returns the expected response. DevelopmentSuite's **auth-check** dispatch tests the dedicated access token. Regular runs read `DARK_FACTORY_CODEX_AUTH`, with `api-key` as the default. Set that repository variable to `access-token` after the dedicated token passes.
+
+The API-key login stores the key in the runner user's Codex home. Consequences:
 
 * On a GitHub-hosted runner the VM is destroyed after the job. A final always-run step runs `codex logout` and `gh auth logout`. On a self-hosted runner that step matters more.
 * A subagent runs as the same user, so under `workspace-write` (which can read the filesystem) it could read that file. The sandbox limits writes and network access, not reads. This is weaker than the key-in-a-local-proxy design that `openai/codex-action` uses. It is **a maintainer decision** whether that is acceptable; the alternative is to adopt that action's proxy approach, which is not done here.
@@ -231,7 +236,7 @@ One group per board, `dark-factory-board-<owner>-<board>`, with `cancel-in-progr
 
 ## Dry run
 
-`dry-run: true` (the default of a manual dispatch) prints the queue and runs `orchestrate --dry-run`, which validates, routes and shows what would be dispatched, the provider and model included, and writes nothing to the board. It still needs `CODEX_API_KEY` because the router checks that Codex is logged in before it will choose it. Local equivalents, with real output in the issue comment:
+`dry-run: true` (the default of a manual dispatch) prints the queue and runs `orchestrate --dry-run`, which validates, routes and shows what would be dispatched, the provider and model included, and writes nothing to the board. It still needs the credential selected by `codex-auth` because the router checks that Codex is logged in before it will choose it. Local equivalents, with real output in the issue comment:
 
 ```text
 python -m darkfactory.queue 13
@@ -272,7 +277,7 @@ Remaining uncertainty: the self-test is a proxy. Codex's own bubblewrap invocati
 | Unit tests: preflight names missing tools (one case per tool of the toolchain) and secrets, Blocked comment, report once, self-test records the exact failure | local, `python -m unittest discover -s tests -t .` |
 | Unit tests of the runner decision against a fake API: self-hosted when an online runner matches, hosted when none does, each forced mode, lookup failure and `assume-online`, paging, subset label matching, busy runners, one-scope failure, token never printed | local |
 | The run marker, the events and the ledger carry the runner kind, labels, OS and architecture; older events still read | local |
-| Invariants parsed from the workflow text and, when PyYAML is installed, from the parsed YAML: no `pull_request` trigger and no `gh pr create`, no bypass string, one concurrency group keyed by the board with `cancel-in-progress: false`, `CODEX_API_KEY` only in the `executor` step's env, permissions declared, every `uses:` a full commit SHA (a tag, a branch or a short SHA fails), `darkfactory-ref` empty by default, only named secrets | local |
+| Invariants parsed from the workflow text and, when PyYAML is installed, from the parsed YAML: no `pull_request` trigger and no `gh pr create`, no bypass string, one concurrency group keyed by the board with `cancel-in-progress: false`, Codex credentials scoped to the `executor` step's env, permissions declared, every `uses:` a full commit SHA (a tag, a branch or a short SHA fails), `darkfactory-ref` empty by default, only named secrets | local |
 | `tests/test_drive.py`: a chain of blocked issues worked in blocker order to `complete` with a status comment; a `time-budget` run that dispatches (decides) a successor which continues without repeating finished work; the pause label and variable, the pause read before every start, resume; a decision-blocked issue left Blocked while the run continues; the failure budget; no successor after `complete`, `waiting`, `paused` or `failure-budget`; the generation cap; one status comment per run id; a completed board that posts one completion comment and repeats nothing | local, fixture board, `MemoryOps`, injected clock: no network |
 | The `successor` job and the caller template: minimal permissions, `needs`/`if`, no concurrency group, no Codex key, the inputs a successor needs | local, text and YAML invariants |
 | `darkfactory.usage` and the Codex event reader against fixtures built from the documented `codex exec --json` schema: the documented usage, unknown lines and fields, no usage, contradictory usage, several turns; cost with and without prices; the table, the totals row, `unavailable` and partial totals; the run line | local, `tests/test_usage.py`, `tests/test_codex_executor.py` |

@@ -132,6 +132,12 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(preflight({"CODEX_API_KEY": "sk-test-value"}, which_of(), "executor"), [])
         self.assertNotIn("sk-test-value", " ".join(p.line() for p in preflight({"CODEX_API_KEY": ""}, which_of(), "executor")))
 
+    def test_access_token_mode_requires_the_dedicated_credential(self):
+        env = {"DF_CODEX_AUTH": "access-token", "CODEX_API_KEY": "unused"}
+        self.assertEqual(names(preflight(env, which_of(), "executor")), ["CODEX_ACCESS_TOKEN"])
+        self.assertEqual(preflight({**env, "CODEX_ACCESS_TOKEN": "fixture"}, which_of(), "executor"), [])
+        self.assertEqual(names(preflight({**env, "DF_CODEX_AUTH": "unknown"}, which_of(), "executor")), ["codex-auth"])
+
     def test_unknown_stage_is_refused(self):
         with self.assertRaises(ValueError):
             preflight({}, which_of(), "later")
@@ -283,6 +289,15 @@ class WorkflowInvariantTests(unittest.TestCase):
         self.assertEqual(len(re.findall(r"secrets\.CODEX_API_KEY", self.text)), 1)
         # not in the job-level or workflow-level env
         self.assertEqual([l for l in head.splitlines() if "CODEX_API_KEY" in l], ["      CODEX_API_KEY:"])
+
+    def test_access_token_is_only_in_the_selected_executor_environment(self):
+        _, steps = actions._steps(self.text)
+        holders = [step for step in steps if "CODEX_ACCESS_TOKEN" in step]
+        self.assertEqual(len(holders), 1)
+        self.assertIn("id: executor", holders[0])
+        self.assertIn("inputs.codex-auth == 'access-token' && secrets.CODEX_ACCESS_TOKEN", holders[0])
+        leaked = self.text.replace("id: choose", "id: choose\n        env:\n          TOKEN: ${{ secrets.CODEX_ACCESS_TOKEN }}", 1)
+        self.assertTrue(any("CODEX_ACCESS_TOKEN" in violation for violation in check_workflow(leaked)))
 
     def test_permissions_are_declared_and_minimal(self):
         self.assertRegex(self.text, r"(?m)^permissions:\n  contents: read$")

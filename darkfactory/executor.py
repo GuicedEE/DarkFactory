@@ -269,7 +269,7 @@ BYPASS_ARGS = ("--dangerously-skip-permissions", "--allow-dangerously-skip-permi
                "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "--yolo",
                "danger-full-access", "--full-auto")
 # Never handed to a subagent: the hosted worker's Codex key is an Actions-only secret (docs/routing.md, Secrets).
-WITHHELD_ENV = ("CODEX_API_KEY",)
+WITHHELD_ENV = ("CODEX_API_KEY", "CODEX_ACCESS_TOKEN")
 
 
 def subagent_env(extra: dict[str, str] | None = None) -> dict[str, str]:

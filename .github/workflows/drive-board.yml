@@ -108,6 +108,14 @@ on:
         description: npm version or tag of @openai/codex to install.
         type: string
         default: latest
+      codex-auth:
+        description: Codex authentication mode, api-key or access-token.
+        type: string
+        default: api-key
+      auth-check:
+        description: Make one read-only Codex request without running the board.
+        type: boolean
+        default: false
       relax-userns-restriction:
         description: Set kernel.apparmor_restrict_unprivileged_userns=0 on the runner so bubblewrap can start (maintainer decision, docs/actions.md).
         type: boolean
@@ -125,6 +133,9 @@ on:
         required: false
       CODEX_API_KEY:
         description: OpenAI API key for the Codex executor. Only the executor step receives it.
+        required: false
+      CODEX_ACCESS_TOKEN:
+        description: Dedicated ChatGPT workspace Codex access token. Only the executor step receives it.
         required: false
 
 permissions:
@@ -163,7 +174,7 @@ jobs:
         id: lister
         # Not needed to force hosted, and impossible without the App. If the App lacks the two read permissions below the
         # token cannot be minted; the step is allowed to fail and the decision degrades (docs/actions.md).
-        if: inputs.runner-mode != 'hosted' && env.DF_HAS_APP == 'true'
+        if: ${{ !inputs.auth-check && inputs.runner-mode != 'hosted' && env.DF_HAS_APP == 'true' }}
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -179,7 +190,7 @@ jobs:
         env:
           # Empty when the step above was skipped or failed; the decision then uses assume-online or falls back to hosted.
           GH_TOKEN: ${{ steps.lister.outputs.token }}
-          DF_RUNNER_MODE: ${{ inputs.runner-mode }}
+          DF_RUNNER_MODE: ${{ inputs.auth-check && 'hosted' || inputs.runner-mode }}
           DF_RUNNER_LABELS_INPUT: ${{ inputs.runner-labels }}
           DF_RUNNER_LABELS_VAR: ${{ vars.DARK_FACTORY_RUNNER_LABELS }}
           DF_ASSUME_ONLINE: ${{ inputs.assume-online }}
@@ -205,7 +216,8 @@ jobs:
       DF_BOARD: ${{ inputs.board }}
       DF_BOARD_OWNER: ${{ inputs.board-owner }}
       DF_DARKFACTORY_REF: ${{ inputs.darkfactory-ref }}
-      DF_DRY_RUN: ${{ inputs.dry-run }}
+      DF_DRY_RUN: ${{ inputs.dry-run || inputs.auth-check }}
+      DF_AUTH_CHECK: ${{ inputs.auth-check }}
       DF_TRACKING_ISSUE: ${{ inputs.tracking-issue }}
       DF_REPOSITORY: ${{ github.repository }}
       DF_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -244,6 +256,7 @@ jobs:
 
       - name: Preflight inputs, App secrets and tools
         id: pre
+        if: ${{ !inputs.auth-check }}
         working-directory: .darkfactory
         env:
           # Presence flags only: the secret values never reach this step.
@@ -255,7 +268,7 @@ jobs:
 
       - name: Mint the GitHub App installation token
         id: app
-        if: env.DF_BLOCKED != 'true'
+        if: env.DF_BLOCKED != 'true' && !inputs.auth-check
         # Pinned to a full commit SHA; the tag is the trailing comment. To refresh the pin see docs/actions.md.
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -270,7 +283,7 @@ jobs:
           permission-workflows: write
 
       - name: Use the App as the gh and git identity
-        if: env.DF_BLOCKED != 'true'
+        if: env.DF_BLOCKED != 'true' && !inputs.auth-check
         env:
           APP_TOKEN: ${{ steps.app.outputs.token }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
@@ -286,7 +299,7 @@ jobs:
           echo "git and gh act as ${APP_SLUG}[bot]"
 
       - name: Check out the calling repository
-        if: env.DF_BLOCKED != 'true'
+        if: env.DF_BLOCKED != 'true' && !inputs.auth-check
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: target
@@ -323,7 +336,7 @@ jobs:
           fi
 
       - name: Install Freehand (only when an approved route of the routing policy uses it)
-        if: env.DF_BLOCKED != 'true'
+        if: env.DF_BLOCKED != 'true' && !inputs.auth-check
         working-directory: .darkfactory
         env:
           DF_ROUTING_PATH: ${{ github.workspace }}/target/${{ inputs.routing-policy }}
@@ -339,7 +352,7 @@ jobs:
           if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then exit "$rc"; fi
 
       - name: Preflight the Codex CLI and the policy files
-        if: env.DF_BLOCKED != 'true'
+        if: env.DF_BLOCKED != 'true' && !inputs.auth-check
         working-directory: .darkfactory
         env:
           DF_ROUTING_PATH: ${{ github.workspace }}/target/${{ inputs.routing-policy }}
@@ -349,10 +362,10 @@ jobs:
       - name: Codex sandbox self-test
         if: env.DF_BLOCKED != 'true'
         working-directory: .darkfactory
-        run: python3 -m darkfactory.actions sandbox-selftest || [ $? -eq 3 ]
+        run: python3 -m darkfactory.actions sandbox-selftest || { [ $? -eq 3 ] && [ "$DF_AUTH_CHECK" != "true" ]; }
 
       - name: Print the queue (read-only)
-        if: env.DF_BLOCKED != 'true'
+        if: env.DF_BLOCKED != 'true' && !inputs.auth-check
         working-directory: .darkfactory
         run: |
           set -euo pipefail
@@ -365,6 +378,8 @@ jobs:
         working-directory: .darkfactory
         env:
           CODEX_API_KEY: ${{ secrets.CODEX_API_KEY }}
+          CODEX_ACCESS_TOKEN: ${{ inputs.codex-auth == 'access-token' && secrets.CODEX_ACCESS_TOKEN || '' }}
+          DF_CODEX_AUTH: ${{ inputs.codex-auth }}
           DF_ROUTING_PATH: ${{ github.workspace }}/target/${{ inputs.routing-policy }}
           DF_PLAN_PATH: ${{ inputs.plan != '' && format('{0}/target/{1}', github.workspace, inputs.plan) || '' }}
           DF_MAX_ISSUES: ${{ inputs.max-issues }}
@@ -375,13 +390,37 @@ jobs:
           DF_REPAIR_ATTEMPTS: ${{ inputs.repair-attempts }}
           DF_RESUME_INTERRUPTED: ${{ inputs.resume-interrupted }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
           rc=0
           python3 -m darkfactory.actions preflight --stage executor || rc=$?
+          if [ "$DF_AUTH_CHECK" = "true" ] && [ "$rc" -ne 0 ]; then exit "$rc"; fi
           if [ "$rc" -eq 3 ]; then exit 0; fi
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          # The key is handed to the Codex login and to nothing else: the orchestrator withholds it from every subagent.
-          printenv CODEX_API_KEY | codex login --with-api-key
+          if [ "$DF_CODEX_AUTH" = "access-token" ] || [ "$DF_AUTH_CHECK" = "true" ]; then
+            CODEX_HOME="$(mktemp -d "$RUNNER_TEMP/darkfactory-codex.XXXXXXXX")"
+            export CODEX_HOME
+            trap 'rm -rf -- "$CODEX_HOME"' EXIT
+          fi
+          if [ "$DF_CODEX_AUTH" = "access-token" ]; then
+            printf '%s\n' "$CODEX_ACCESS_TOKEN" | env -u CODEX_ACCESS_TOKEN -u CODEX_API_KEY -u OPENAI_API_KEY codex login --with-access-token
+          else
+            printf '%s\n' "$CODEX_API_KEY" | env -u CODEX_ACCESS_TOKEN codex login --with-api-key
+          fi
+          unset CODEX_ACCESS_TOKEN
+          if [ "$DF_AUTH_CHECK" = "true" ]; then
+            cd "$CODEX_HOME"
+            if ! env -u CODEX_API_KEY -u OPENAI_API_KEY codex exec --sandbox read-only --skip-git-repo-check \
+                --output-last-message reply.txt 'Reply with exactly DARKFACTORY_AUTH_OK. Do not use tools.' >probe.log 2>&1; then
+              echo '::error title=Dark Factory::The live Codex authentication check failed.'
+              exit 1
+            fi
+            if ! grep -Fxq DARKFACTORY_AUTH_OK reply.txt; then
+              echo '::error title=Dark Factory::Codex did not return the expected authentication check response.'
+              exit 1
+            fi
+            echo 'Codex authentication check passed with a live model response.' | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           args=("$DF_BOARD" --owner "$DF_BOARD_OWNER" --routing "$DF_ROUTING_PATH" --max-parallel "$DF_MAX_ISSUES" --log-dir "$RUNNER_TEMP/darkfactory-logs")
           if [ "${DF_MAX_SLICES:-0}" -gt 0 ]; then args+=(--max-slices "$DF_MAX_SLICES"); fi
           if [ -n "$DF_PLAN_PATH" ]; then args+=(--plan "$DF_PLAN_PATH"); fi
@@ -408,9 +447,11 @@ jobs:
           esac
 
       - name: Remove stored logins
-        if: always()
+        if: always() && !inputs.auth-check
+        env:
+          DF_CODEX_AUTH: ${{ inputs.codex-auth }}
         run: |
-          codex logout || true
+          if [ "$DF_CODEX_AUTH" = "api-key" ]; then codex logout || true; fi
           gh auth logout --hostname github.com || true
 
   successor:
