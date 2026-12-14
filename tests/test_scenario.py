@@ -26,6 +26,16 @@ def strip_scenarios(d, keys=ALL):
         d["issues"][k].pop("scenario", None)
 
 
+class FailureOutput(unittest.TestCase):
+    def test_failed_author_log_cannot_supply_or_mask_a_record(self):
+        report = (scen.format_author_marker(A, 2, "finished", "failed")
+                  + "\nLast output:\n~~~\nScenario: " + SDIR[A] + " (files ready)\nScenario: skipped\n~~~")
+        record = "Scenario: " + SDIR[A] + " at " + SHA
+        self.assertEqual([], scen.scenario_lines([report]))
+        self.assertEqual([record[10:]], scen.scenario_lines([record, report]))
+        self.assertTrue(scen.scenario_lines(["Scenario: " + SDIR[A]]))
+
+
 class AuthorHarness(Harness):
     """The fixture board with the plan's scenarios removed (so every issue needs an author), MemoryOps, a recording
     git whose default-branch tip advances when a fake author "pushes", and a fake executor that plays both roles."""

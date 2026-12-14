@@ -82,7 +82,11 @@ def delivered_sha(result: RunResult) -> str | None:
 
 def scenario_lines(comments: list[str]) -> list[str]:
     """Every ``Scenario:`` value (a location or a skip) in the comments, in order."""
-    return [m.group(1).strip() for text in comments for m in SCENARIO_RE.finditer(text)]
+    # Failed author reports quote arbitrary executor output, including the brief's
+    # example Scenario line. Keep these comments for attempt accounting only.
+    return [m.group(1).strip() for text in comments
+            if not re.match(r"^\s*<!-- dark-factory:scenario-author [^>]* state=finished outcome=failed -->", text)
+            for m in SCENARIO_RE.finditer(text)]
 
 
 def find_scenario(comments: list[str]) -> str | None:
