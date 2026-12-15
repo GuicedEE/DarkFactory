@@ -202,6 +202,10 @@ class InitTests(unittest.TestCase):
             self.assertIn(heading, text)
         self.assertRegex(text, r"(?m)^- \[ \] ")
         self.assertIn("Owning repository: Acme/widgets.", text)
+        self.assertIn("pushed directly to the default branch", text)
+        self.assertIn("Never open a pull request or force-push.", text)
+        self.assertIn("set **Blocked**", text)
+        self.assertNotIn("unless", text.split("## Delivery")[1].split("## Timeline")[0])
 
     def test_edited_file_is_kept_unless_force(self):
         self.run_init("--board", "7")

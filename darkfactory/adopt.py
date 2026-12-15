@@ -260,12 +260,11 @@ None.
 ## Delivery
 
 Owning repository: {repo}. Worked by a subagent in an isolated clone and pushed directly to the default branch of the owning
-repository. Evidence is posted as a comment on this issue and the agent moves the board status. No pull request is opened unless
-a repository's own rules require one. Release, publication, deployment, deletion and secrets stop for the maintainer.
+repository. Evidence is posted as a comment on this issue and the agent moves the board status. Never open a pull request or force-push. If direct delivery is rejected, record the rejection on the issue and set **Blocked**. Release, publication, deployment, deletion and secrets stop for the maintainer.
 
 ## Timeline
 
-Priority, workstream, estimate and forecast dates are set on the board.
+[Priority] · [Workstream] · [estimate] working days. Forecast [start] to [finish] on South African working days. Planned dates are unset. [Project link]
 """
 
 
