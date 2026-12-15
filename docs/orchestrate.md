@@ -1,8 +1,16 @@
 # Orchestrator
 
-`darkfactory.orchestrate` works the ready queue of a GitHub Projects v2 board with one headless subagent per issue. It runs on the operator's machine. There is no service, no lease and no credential store: the state is the board's Status field plus one comment marker per run. Python 3.11+, standard library only; live use needs the `gh` CLI and, for the real executor, the `claude` CLI.
+`darkfactory.orchestrate` works the ready queue of a GitHub Projects v2 board with one headless subagent per issue. It runs on the operator's machine. There is no service, no lease and no credential store: the state is the board's Status field plus one comment marker per run. Python 3.11+, standard library only; live use needs the `gh` CLI and the CLI selected by the routing policy.
 
 It implements the [delivery protocol](https://github.com/GuicedEE/DevelopmentSuite/blob/master/docs/DARK-FACTORY-AGENTIC-STANDARDS.md): it starts Ready issues, never sets Done, never closes an issue, and never opens a pull request or pushes. Pushing is the subagent's job under its brief. The `Executor` interface (`preflight`, `run`) has no way to open a pull request, and the orchestrator's only git call is the read-only `git ls-remote --symref <url> HEAD`. With bounded repair ([repair.md](repair.md)) it also reads the remote with a throw-away `git clone` (for the repair guard and for `--check`); it still never pushes, reverts or force-pushes.
+
+## Enrolling an existing worker
+
+Check the [operator guide](https://github.com/GuicedEE/DevelopmentSuite/blob/master/docs/DARK-FACTORY-OPERATOR.md#existing-metatron-board-worker) for the writer assigned to a board before starting a driver. Moving an issue to Ready only makes it eligible. It does not register the project with a worker. Extend the current supervisor when it owns the queue. Never enable a second writer for the same project.
+
+For [GuicedEE Project 18](https://github.com/orgs/GuicedEE/projects/18), the Metatron board worker calls the installed engine with `--max-slices 1 --max-parallel 4 --strict-done` on each eligible poll. Its plan separates coverage and findings with overlapping test paths to serialize changes in each repository. All other issues must finish before CDI coverage, then CDI findings. Keep native dependencies intact. In Review alone cannot release the next issue.
+
+Validate the live board, inspect the dry-run candidates, then verify real scenario author markers and implementation starts in the worker event log and issue comments. Scenario authoring can leave Status at Ready. Check the remote default-branch SHA, CI and SonarCloud result before accepting a delivery. A rejected push leaves work Blocked. Do not open a PR.
 
 ## Usage
 
