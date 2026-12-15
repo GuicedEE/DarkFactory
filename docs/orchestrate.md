@@ -14,6 +14,10 @@ For [GuicedEE Project 18](https://github.com/orgs/GuicedEE/projects/18), the Met
 
 Validate the live board, inspect the dry-run candidates, then verify real scenario author markers and implementation starts in the worker event log and issue comments. Scenario authoring can leave Status at Ready. Check the remote default-branch SHA, CI and SonarCloud result before accepting a delivery. A rejected push leaves work Blocked. Do not open a PR.
 
+### Reconciling executor delivery
+
+Set `controller_reports` to true in the plan defaults for Codex workers that receive their issue text from the controller and cannot update GitHub. The agent reports its issue key, status, checks and gaps. The executor delivers the changes. If the open issue remains In Progress, the orchestrator can post the report and move it to In Review only for an explicit matching review handoff and a successful verified push on the expected branch and base. Missing, conflicting, failed and no-change reports do not qualify. In Review is not acceptance. Check CI and any external gates separately.
+
 ## Usage
 
 ```text

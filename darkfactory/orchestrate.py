@@ -1048,7 +1048,17 @@ class Orchestrator:
                       skills=f["skills"], scenario=f["scenario"], context=context, concurrent=concurrent,
                       clone_root_note="The orchestrator removes the clone after your run when it is clean and fully pushed, and keeps it otherwise; do not delete it yourself.")
             c.brief = render_brief(**kw)
-            c.executor_brief = render_brief(**kw, executor_delivery=True, commit_message=self._commit_message(c.item))
+            controller_reports = self.plan.get(c.key, it.repo, "controller_reports", False)
+            c.executor_brief = render_brief(
+                **kw, executor_delivery=True, commit_message=self._commit_message(c.item),
+                delivery=("Run local checks. Leave edits uncommitted for the executor. Do not run gh, "
+                          "post comments, change GitHub state or write to .git. Never publish, release, deploy, "
+                          "delete or read secrets. Report Blocked if delivery requires a protected action."
+                          if controller_reports else None),
+                final_report=(f"FINAL REPORT (use these first two lines exactly, choosing one status)\n"
+                              f"Issue: {c.key}\nStatus: In Review | Blocked\n"
+                              "List files, acceptance gaps, commands and results. The controller posts evidence "
+                              "and moves the issue after verified delivery.") if controller_reports else None)
             c.edit_only_brief = render_brief(**kw, executor_delivery=True, commit_message=self._commit_message(c.item), edit_only=True,
                                             issue_text=self._issue_text(it))
         return ready
@@ -1128,6 +1138,21 @@ class Orchestrator:
                 f"State of the work: not known to the orchestrator, which does not read commits.{kept}\n"
                 f"Status set: Blocked (by the orchestrator, because the subagent did not report an outcome).")
 
+    @staticmethod
+    def _review_receipt(c: Candidate, result: RunResult, delivery: dict) -> bool:
+        """Only reconcile an explicit report for this issue against the executor's verified push."""
+        if (not result.ok or result.exit_code != 0 or result.timed_out or result.error
+                or result.details.get("delivery_by") != "executor"
+                or delivery.get("status") != "pushed" or delivery.get("branch") != c.default_branch
+                or delivery.get("base_sha") != c.base_sha or not delivery.get("files")
+                or not re.fullmatch(r"[0-9a-f]{40}", delivery.get("head_sha") or "")
+                or delivery["head_sha"] == c.base_sha):
+            return False
+        lines = [line.strip().replace("**", "") for line in result.output.splitlines() if line.strip()]
+        return (len(lines) >= 2 and lines[0] == f"Issue: {c.key}"
+                and lines[1] in ("Status: In Review", "Status: In Review for executor handoff")
+                and not any(line.startswith(("Status:", "Issue:")) for line in lines[2:]))
+
     def _finish(self, c: Candidate, result: RunResult) -> IssueOutcome:
         it = c.item
         facts = None
@@ -1151,6 +1176,14 @@ class Orchestrator:
         snap = self._fetch()
         self._remember(snap)
         status = snap.by_key()[c.key].status
+        current = snap.by_key()[c.key]
+        if (status == IN_PROGRESS and current.state == "OPEN" and not current.archived
+                and isinstance(delivery, dict) and result.details.get("report_by") != "executor"
+                and self._review_receipt(c, result, delivery)):
+            self._report_for_executor(c, result, delivery)
+            snap = self._fetch()
+            self._remember(snap)
+            status = snap.by_key()[c.key].status
         if isinstance(delivery, dict) and delivery.get("status") in ("refused", "failed") and status in (IN_REVIEW, DONE):
             # the subagent reported In Review before the executor's commit and push: that report does not stand
             reason = result.error or f"the executor's delivery {delivery.get('status')}"
@@ -1227,8 +1260,7 @@ class Orchestrator:
                          + f"Files committed:{files}")
 
     def _report_for_executor(self, c: Candidate, result: RunResult, delivery: dict) -> None:
-        """A run with no GitHub access (Freehand, DarkFactory#22) cannot post the evidence or move the board, so after a verified
-        push the orchestrator does both: an evidence comment that says who wrote what, then In Review. The acceptance boxes are
+        """Post evidence and move to In Review after a verified executor push. The acceptance boxes are
         left unticked, because nothing here verifies them; the maintainer or a verifier does. A run that delivered nothing is
         not reported here and ends Blocked as any run that leaves the status unchanged."""
         it = c.item
@@ -1238,10 +1270,12 @@ class Orchestrator:
         report = re.sub(r"<!--.*?(?:-->|$)", "", (result.output or ""), flags=re.S).replace("```", "'''").strip()[-3000:]
         report = report or "(the run printed no final report)"
         ran = self.runlog.line(self._facts.get((c.key, c.attempt)))
+        source = ("for a run that has no GitHub access" if det.get("report_by") == "executor"
+                  else "to reconcile the explicit In Review report with the verified push")
         self.ops.comment(it.repo, it.number,
-                         f"Evidence for attempt {c.attempt}, posted by the Dark Factory orchestrator for a run that has no GitHub access.\n\n"
-                         f"**Commit:** `{delivery.get('head_sha')}` on `{delivery.get('branch')}` (base `{delivery.get('base_sha')}`), made by "
-                         f"the executor from a fresh clone, not by the model; pushed without force and verified on origin.\n"
+                         f"Evidence for attempt {c.attempt}, posted by the Dark Factory orchestrator {source}.\n\n"
+                         f"**Commit:** `{delivery.get('head_sha')}` on `{delivery.get('branch')}` (base `{delivery.get('base_sha')}`), pushed by "
+                         f"the executor without force and verified on origin.\n"
                          + (ran or f"**Run:** {det.get('provider', 'executor')} {det.get('observed_model') or det.get('model') or ''}".rstrip())
                          + (f"; executor_version {det['executor_version']}" if det.get("executor_version") else "") + "\n"
                          f"**Files committed:**{files}\n\n"

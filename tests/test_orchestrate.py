@@ -291,6 +291,50 @@ class Stops(unittest.TestCase):
         self.assertEqual(report.outcomes[B].outcome, "review")
         self.assertEqual(report.exit_code, 1)
 
+    def test_reconcile_only_a_bound_verified_push_and_review_report(self):
+        def execute(text, **changes):
+            def finish(req, ex):
+                receipt = dict(status="pushed", base_sha=req.base_sha, head_sha="a"*40,
+                               branch=req.default_branch, files=["src/parser/a"])
+                receipt.update(changes)
+                return RunResult(ok=True, exit_code=0, output=text,
+                                 details=dict(provider="codex", delivery_by="executor", delivery=receipt))
+            h = Harness(script={A: finish})
+            h.run(max_slices=1)
+            return h
+
+        plain = f"Issue: {A}  \nStatus: In Review"
+        for text in (plain, plain + " for executor handoff", f"**Issue:** {A}\n**Status:** In Review"):
+            h = execute(text)
+            self.assertEqual(h.status(A), "In Review")
+            self.assertEqual(sum("reconcile the explicit" in c for c in h.comments(A)), 1)
+        for text in ("", f"Issue: {B}\nStatus: In Review", plain + "\nStatus: Blocked",
+                     f"Issue: {A}\nStatus: Blocked"):
+            self.assertEqual(execute(text).status(A), "Blocked")
+        for change in (dict(status="no-change"), dict(status="failed"), dict(branch="other"),
+                       dict(head_sha=""), dict(base_sha="b"*40), dict(files=[])):
+            self.assertEqual(execute(plain, **change).status(A), "Blocked")
+
+    def test_controller_reports_without_github_writes_in_brief(self):
+        h = Harness()
+        h.plan.defaults["controller_reports"] = True
+        h.run(max_slices=1)
+        brief = h.executor.calls[0].executor_brief
+        self.assertIn("Do not run gh", brief)
+        self.assertNotIn("gh project item-list", brief)
+        self.assertIn("Status: In Review | Blocked", brief)
+
+    def test_reconciliation_does_not_override_manual_block(self):
+        def stop(req, ex):
+            h.ops.set_status(req.repo, req.number, "Blocked")
+            return RunResult(ok=True, exit_code=0, output=f"Issue: {A}\nStatus: In Review",
+                             details=dict(delivery_by="executor", delivery=dict(status="pushed",
+                                 base_sha=req.base_sha, head_sha="a"*40, branch=req.default_branch, files=["x"])))
+        h = Harness(script={A: stop})
+        h.run(max_slices=1)
+        self.assertEqual(h.status(A), "Blocked")
+        self.assertFalse(any("reconcile the explicit" in line for line in h.comments(A)))
+
     def test_exit_zero_without_a_reported_outcome_is_a_failure(self):
         h = Harness(script={A: "silent"})
         report = h.run()
