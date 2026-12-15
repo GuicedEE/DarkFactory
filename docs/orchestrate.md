@@ -8,6 +8,8 @@ It implements the [delivery protocol](https://github.com/GuicedEE/DevelopmentSui
 
 Check the [operator guide](https://github.com/GuicedEE/DevelopmentSuite/blob/master/docs/DARK-FACTORY-OPERATOR.md#existing-metatron-board-worker) for the writer assigned to a board before starting a driver. Moving an issue to Ready only makes it eligible. It does not register the project with a worker. Extend the current supervisor when it owns the queue. Never enable a second writer for the same project.
 
+On Metatron, select an enrolled board with the [watch commands](https://github.com/GuicedEE/DarkFactoryController/blob/master/README.md#watch-projects-on-metatron). Each worker checks only selected projects against the open project list before polling their items. Unwatching persists across restarts. Reopening a still-selected board enables pickup again.
+
 For [GuicedEE Project 18](https://github.com/orgs/GuicedEE/projects/18), the Metatron board worker calls the installed engine with `--max-slices 1 --max-parallel 4 --strict-done` on each eligible poll. Its plan separates coverage and findings with overlapping test paths to serialize changes in each repository. All other issues must finish before CDI coverage, then CDI findings. Keep native dependencies intact. In Review alone cannot release the next issue.
 
 Validate the live board, inspect the dry-run candidates, then verify real scenario author markers and implementation starts in the worker event log and issue comments. Scenario authoring can leave Status at Ready. Check the remote default-branch SHA, CI and SonarCloud result before accepting a delivery. A rejected push leaves work Blocked. Do not open a PR.
