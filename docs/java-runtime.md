@@ -24,6 +24,18 @@ The example monitors GuicedEE project 13. Omit `--once` to keep the application 
 
 ## Run agents
 
+Set `"harness": "Codex"` at the top level of `factory.json` to use Codex for every agent. An individual agent's `harness` overrides the factory setting. Omit both settings for direct REST calls. Harness names are case-sensitive.
+
+| Harness | Executable | Model provider |
+| --- | --- | --- |
+| Codex | `codex` | ChatGPT |
+| Freehand | `freehand` | ChatGPT or Claude |
+| Claude | `claude` | Claude |
+
+On Windows, install and authenticate the selected CLI in the default WSL distribution. The factory runs `wsl.exe --shell-type login --` followed by the harness command. Other operating systems run the CLI directly from PATH. The factory starts the process in the assigned checkout, passes the prompt on stdin and reads the JSON response from stdout. Git and project test commands continue to run on the host. Harness failures block delivery without switching to another harness.
+
+The CLI receives the full model name and maps `Light`, `Medium` and `High` to `low`, `medium` and `high`. When `keyEnv` resolves to a value, the factory passes it to the CLI as `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` according to the provider. Otherwise the CLI uses its own authentication. CLI sessions use their own endpoint settings. Use trusted harnesses and workspaces, as the CLI runs with the worker account's permissions.
+
 Set `organization` and `project` on each orchestrator. Use the GitHub organization login, for example `"organization": "Example-Org"`. The same project number can appear in different organizations. Only issues from repositories owned by the configured organization are eligible. Use the same organization spelling in the keys of `workspaces`, `tests` and `files`.
 
 For direct delivery, set `mode` to `RUN` and `updateGitHub` to true. The example defaults to MONITOR. Merge these fields into an orchestrator for a Windows Maven project.
@@ -64,7 +76,7 @@ Each agent specifies a name, role and instructions. Use the exact Java enum name
 | Sonnet55 | Claude | claude-sonnet-5-5 |
 | Local | Local | local |
 
-The example reads `OPENAI_API_KEY` when an agent runs. Monitor mode does not call a model.
+Monitor mode does not launch a harness or call a model. For direct REST calls the following defaults apply.
 
 | provider | Default endpoint | Credentials |
 | --- | --- | --- |

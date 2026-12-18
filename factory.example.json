@@ -1,6 +1,7 @@
 {
   "databaseEnv": "DARK_FACTORY_DATABASE_URL",
   "githubTokenEnv": "GITHUB_TOKEN",
+  "harness": "Codex",
   "maxIssues": 4,
   "maxAgents": 8,
   "orchestrators": [{

@@ -104,8 +104,9 @@ final class Factory {
     private Uni<JsonArray> phase(Run run, Role role, JsonObject context) {
         var jobs = run.team().agents().stream().filter(agent -> agent.role()==role)
             .map(agent -> agents.run(history.recordEvent(run,agent,STARTED,new JsonObject()
-                .put("provider",agent.provider().name()).put("effort",agent.effort().name()))
-                .chain(() -> api.ask(agent,context))
+                .put("provider",agent.provider().name()).put("effort",agent.effort().name())
+                .put("harness",Objects.toString(config.harnessFor(agent),"REST")))
+                .chain(() -> api.ask(run,agent,config.harnessFor(agent),context))
                 .call(output -> history.recordEvent(run,agent,FINISHED,output))
                 .onFailure().call(error -> failure(run,agent,error)))).toList();
         if (jobs.isEmpty()) return Uni.createFrom().item(new JsonArray());

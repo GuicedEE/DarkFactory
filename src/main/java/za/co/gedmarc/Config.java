@@ -4,11 +4,11 @@ import java.net.URI;
 import java.util.*;
 import tools.jackson.databind.json.JsonMapper;
 
-record Config(String databaseEnv, String githubTokenEnv, int maxIssues,
+record Config(String databaseEnv, String githubTokenEnv, Harness harness, int maxIssues,
               int maxAgents, List<Orchestrator> orchestrators) {
     enum Mode { MONITOR, RUN }
     enum Role { ADVISOR, IMPLEMENTER, REVIEWER }
-    record Agent(String name, Role role, Models.Providers provider, String endpoint, String keyEnv,
+    record Agent(String name, Role role, Harness harness, Models.Providers provider, String endpoint, String keyEnv,
                  Models model, Models.Effort effort, String instructions) {
         Agent {
             required(name, instructions);
@@ -18,7 +18,6 @@ record Config(String databaseEnv, String githubTokenEnv, int maxIssues,
             if (provider == null) provider = model.provider();
             if (provider != model.provider())
                 throw new IllegalArgumentException("Model " + model + " requires provider " + model.provider());
-            if (provider != Models.Providers.Local) required(keyEnv);
             if (endpoint == null) endpoint = switch (provider) {
                 case ChatGPT -> RestClients.OPENAI + "/chat/completions";
                 case Claude -> RestClients.ANTHROPIC + "/messages";
@@ -96,6 +95,14 @@ record Config(String databaseEnv, String githubTokenEnv, int maxIssues,
         orchestrators = List.copyOf(orchestrators);
         var owners = new HashMap<String,String>();
         for (var team : orchestrators) {
+            for (var agent : team.agents()) {
+                Harness selected = agent.harness() == null ? harness : agent.harness();
+                if (selected == null) {
+                    if (agent.provider() != Models.Providers.Local) required(agent.keyEnv());
+                } else if (!selected.supports(agent.provider())) {
+                    throw new IllegalArgumentException(selected + " cannot run " + agent.model());
+                }
+            }
             if (team.mode() != Mode.RUN) continue;
             team.files().forEach((issue,paths) -> {
                 for (String path : paths) {
@@ -109,6 +116,9 @@ record Config(String databaseEnv, String githubTokenEnv, int maxIssues,
             orchestrators.stream().map(Orchestrator::name).distinct().count()!=orchestrators.size() ||
             orchestrators.stream().map(team -> team.projectPath().toLowerCase(Locale.ROOT)).distinct().count()!=orchestrators.size())
             throw new IllegalArgumentException("Check limits and unique project assignments");
+    }
+    Harness harnessFor(Agent agent) {
+        return agent.harness() == null ? harness : agent.harness();
     }
     static Config parse(String json) {
         return JsonMapper.builder().enable(tools.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)

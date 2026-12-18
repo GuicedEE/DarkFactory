@@ -1,0 +1,79 @@
+package za.co.gedmarc;
+
+import com.guicedee.client.Environment;
+import io.smallrye.mutiny.Uni;
+import io.vertx.core.json.JsonObject;
+import java.io.File;
+import java.nio.file.Path;
+import java.util.*;
+
+public enum Harness
+{
+    Codex("codex"),
+    Freehand("freehand"),
+    Claude("claude");
+
+    private final String executableCLI;
+
+    Harness(String executable)
+    {
+        this.executableCLI = executable;
+    }
+
+    public String getExecutableCLI()
+    {
+        return executableCLI;
+    }
+
+    boolean supports(Models.Providers provider) {
+        return switch (this) {
+            case Codex -> provider == Models.Providers.ChatGPT;
+            case Claude -> provider == Models.Providers.Claude;
+            case Freehand -> provider != Models.Providers.Local;
+        };
+    }
+
+    static List<String> launch(boolean windows, List<String> args) {
+        if (!windows) return args;
+        // WSL inherits ProcessBuilder's checkout and loads the Linux user's CLI path.
+        var command = new ArrayList<>(List.of("wsl.exe","--shell-type","login","--"));
+        command.addAll(args);
+        return List.copyOf(command);
+    }
+
+    List<String> command(Config.Agent agent, boolean windows) {
+        String model = agent.model().modelName();
+        String effort = switch (agent.effort()) {
+            case Light -> "low";
+            case Medium -> "medium";
+            case High -> "high";
+        };
+        return launch(windows,switch (this) {
+            case Codex -> List.of(getExecutableCLI(),"exec","--ephemeral","--sandbox","read-only",
+                "--model",model,"-c","model_reasoning_effort="+effort,"-");
+            case Claude -> List.of(getExecutableCLI(),"--print","--output-format","text","--tools=",
+                "--no-session-persistence","--model",model,"--effort",effort);
+            case Freehand -> List.of(getExecutableCLI(),"--provider",
+                agent.provider()==Models.Providers.Claude ? "anthropic" : "openai-responses",
+                "--model",model,"--effort",effort,"--json","-p","-");
+        });
+    }
+
+    Uni<JsonObject> invoke(Path root, Config.Agent agent, String prompt) {
+        String key = agent.keyEnv()==null ? null : Environment.getSystemPropertyOrEnvironment(agent.keyEnv());
+        String variable = agent.provider()==Models.Providers.Claude ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY";
+        Map<String,String> credentials = key == null || key.isBlank() ? Map.of() : Map.of(variable,key);
+        return Commands.run(root,command(agent,File.separatorChar=='\\'),1800,false,prompt,credentials)
+            .map(this::response);
+    }
+
+    JsonObject response(Commands.Result result) {
+        if (result.exit()!=0) throw new Delivery.Blocked(name()+" exited "+result.exit());
+        if (this != Freehand) return new JsonObject(result.output().strip());
+        var event = result.output().lines().filter(line -> line.startsWith("{"))
+            .map(JsonObject::new).filter(row -> "result".equals(row.getString("type")))
+            .reduce((first,last) -> last).orElseThrow(() -> new Delivery.Blocked("Missing Freehand result"));
+        if (!"done".equals(event.getString("status"))) throw new Delivery.Blocked("Freehand did not complete");
+        return new JsonObject(event.getString("summary"));
+    }
+}

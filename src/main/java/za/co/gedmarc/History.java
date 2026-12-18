@@ -50,7 +50,7 @@ record History(@com.google.inject.name.Named("factory-history") SqlClient pool) 
                 "organization={} project={} orchestrator={} issue={} run={} agent={} state={} {}",
                 run.team.organization(),run.team.project(),run.team.name(),key,run.id(),name,state,
                 switch (state) {
-                    case SCANNED, TESTING, COMMITTED, VERIFIED -> detail.encode();
+                    case SCANNED, STARTED, TESTING, COMMITTED, VERIFIED -> detail.encode();
                     case TESTED -> "exit="+detail.getInteger("exit");
                     default -> "";
                 });

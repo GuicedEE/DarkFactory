@@ -65,8 +65,46 @@ class FactoryTest {
         }
     }
 
+    @Test void harnessSelection() throws Exception {
+        var json = new JsonObject(example());
+        var agents = json.getJsonArray("orchestrators").getJsonObject(0).getJsonArray("agents");
+        agents.getJsonObject(1).put("harness","Freehand");
+        agents.getJsonObject(3).put("harness","Claude").put("model","Sonnet55").put("provider","Claude");
+        var config = Config.parse(json.encode());
+        var team = config.orchestrators().getFirst();
+        assertEquals(Harness.Codex,config.harnessFor(team.agents().getFirst()));
+        assertEquals(Harness.Freehand,config.harnessFor(team.agents().get(1)));
+        assertEquals(Harness.Claude,config.harnessFor(team.agents().getLast()));
+        for (var agent : team.agents()) {
+            Harness harness = config.harnessFor(agent);
+            var direct = harness.command(agent,false);
+            assertEquals(harness.getExecutableCLI(),direct.getFirst());
+            assertTrue(direct.contains(agent.model().modelName()));
+            var windows = harness.command(agent,true);
+            assertEquals(List.of("wsl.exe","--shell-type","login","--"),windows.subList(0,4));
+            assertEquals(direct,windows.subList(4,windows.size()));
+        }
+        assertThrows(tools.jackson.databind.DatabindException.class, () -> Config.parse(json.put("harness","Claude").encode()));
+        assertThrows(tools.jackson.databind.DatabindException.class, () -> Config.parse(json.put("harness","unknown").encode()));
+        var result = new JsonObject().put("type","result").put("status","done").put("summary","{\"approved\":true}");
+        assertTrue(Harness.Freehand.response(new Commands.Result(0,result.encode())).getBoolean("approved"));
+        assertThrows(Delivery.Blocked.class, () -> Harness.Codex.response(new Commands.Result(1,"")));
+    }
+
+    @Test void harnessStdin(VertxTestContext test) throws Exception {
+        var prompt = new JsonObject().put("advice","quotes ' $HOME & spaces").encode();
+        Files.writeString(directory.resolve("marker.txt"),"checkout:");
+        var command = Harness.launch(java.io.File.separatorChar=='\\',List.of("cat","marker.txt","-"));
+        Commands.run(directory,command,30,false,prompt,Map.of()).subscribe().with(
+            result -> test.verify(() -> {
+                assertEquals(0,result.exit());
+                assertEquals("checkout:"+prompt,result.output());
+                test.completeNow();
+            }),test::failNow);
+    }
+
     @Test void approvedModels() throws Exception {
-        var json = example();
+        var json = example().replace("\"harness\": \"Codex\",","");
         for (var agent : Config.parse(json).orchestrators().getFirst().agents()) {
             assertEquals(Models.Astra63, agent.model());
             assertEquals(Models.Effort.Light, agent.effort());
@@ -234,6 +272,7 @@ class FactoryTest {
         setup(scenario).chain(() -> Uni.createFrom().completionStage(() -> server.listen(0,"127.0.0.1").toCompletionStage())).chain(started -> {
             String root = "http://127.0.0.1:"+server.actualPort();
             var json = new JsonObject(template);
+            json.remove("harness");
             for (var agent : json.getJsonArray("orchestrators").getJsonObject(0).getJsonArray("agents")) {
                 ((JsonObject)agent).put("endpoint", root + "/v1/chat/completions").put("keyEnv","FACTORY_FIXTURE_KEY");
             }
