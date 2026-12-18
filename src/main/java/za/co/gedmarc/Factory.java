@@ -13,8 +13,10 @@ final class Factory {
     private final Api api;
     private final History history;
     private final Slots issues, agents;
+    private final Delivery delivery;
 
-    @com.google.inject.Inject Factory(Config config, Api api, History history) {
+    @com.google.inject.Inject Factory(Config config, Api api, History history, Delivery delivery) {
+        this.delivery = delivery;
         this.config = config;
         this.api = api;
         this.history = history;
@@ -23,7 +25,7 @@ final class Factory {
     }
 
     /** FIFO admission shared across teams, without blocking Vert.x threads. */
-    private static final class Slots {
+    static final class Slots {
         private final Queue<Runnable> waiting = new ArrayDeque<>();
         private int available;
 
@@ -77,27 +79,24 @@ final class Factory {
             .chain(claimed -> {
                 if (!claimed) return Uni.createFrom().voidItem();
                 return api.update(run,Api.Progress.WORKING,"Started work on the configured local files.")
-                    .chain(() -> Workspace.sources(run)
-                    .chain(context -> implement(run,context.put("issue",issue.key())
-                        .put("title",issue.title()).put("body",issue.body())))
-                    .onFailure().call(error -> api.update(run,Api.Progress.BLOCKED,"Execution failed. Check the application history.")));
-            }).onFailure().call(error -> failure(run,null,error));
+                    .chain(() -> delivery.execute(run,context -> implement(run,context)));
+            });
     }
 
-    private Uni<Void> implement(Run run, JsonObject context) {
+    private Uni<JsonObject> implement(Run run, JsonObject context) {
         return phase(run,Role.ADVISOR,context)
             .chain(advice -> phase(run,Role.IMPLEMENTER,context.put("advice",advice)))
             .chain(outputs -> {
                 var candidate = outputs.getJsonObject(0);
-                String patch = Patch.create(context.getJsonObject("files"),candidate.getJsonObject("files"));
+                Workspace.validate(context.getJsonObject("files"),candidate.getJsonObject("files"));
                 return phase(run,Role.REVIEWER,context.put("candidate",candidate)).chain(reviews -> {
                     boolean approved = reviews.stream().allMatch(r -> Boolean.TRUE.equals(((JsonObject)r).getValue("approved")));
                     return history.recordEvent(run,null,approved ? REVIEWED : REJECTED,new JsonObject()
-                        .put("base",context.getString("base")).put("candidate",candidate).put("reviews",reviews)
-                        .put("patch",approved ? patch : null))
-                        .chain(() -> api.update(run,approved ? Api.Progress.REVIEW : Api.Progress.BLOCKED,
-                            approved ? "Model-reviewed patch available for export. Repository tests and delivery remain outstanding."
-                                     : "Review rejected the proposed patch."));
+                        .put("base",context.getString("base")).put("candidate",candidate).put("reviews",reviews))
+                        .map(saved -> {
+                            if (!approved) throw new Delivery.Blocked("Review rejected the changes");
+                            return candidate.getJsonObject("files");
+                        });
                 });
             });
     }

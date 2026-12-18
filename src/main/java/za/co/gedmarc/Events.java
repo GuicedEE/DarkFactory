@@ -3,40 +3,41 @@ package za.co.gedmarc;
 import com.google.inject.Inject;
 import io.smallrye.mutiny.Uni;
 import io.smallrye.mutiny.subscription.UniEmitter;
-import io.vertx.core.Vertx;
-import io.vertx.core.eventbus.MessageConsumer;
+import com.google.inject.name.Named;
+import com.guicedee.vertx.*;
 import org.apache.logging.log4j.LogManager;
 
 /** Coalesce local refresh requests while the current batch drains. */
-final class Events {
+@com.google.inject.Singleton
+public final class Events {
     static final String REFRESH = "darkfactory.refresh";
     private final Factory factory;
-    private final Vertx vertx;
-    private MessageConsumer<String> consumer;
+    @Inject @Named(REFRESH) VertxEventPublisher<String> refresh;
     private UniEmitter<? super Void> lifecycle;
     private boolean active, pending, closing;
 
-    @Inject Events(Vertx vertx, Factory factory) {
-        this.vertx = vertx;
+    @Inject Events(Factory factory) {
         this.factory = factory;
     }
 
     Uni<Void> start() {
         return Uni.createFrom().emitter(signal -> {
             lifecycle = signal;
-            consumer = vertx.eventBus().localConsumer(REFRESH, message -> trigger());
             trigger();
             Thread.startVirtualThread(() -> {
                 var input = new java.util.Scanner(System.in);
                 while (input.hasNextLine()) {
                     switch (input.nextLine().trim()) {
-                        case "refresh" -> vertx.eventBus().send(REFRESH,"console");
+                        case "refresh" -> refresh.send("console");
                         case "stop" -> { stop(); return; }
                     }
                 }
             });
         });
     }
+
+    @VertxEventDefinition(value=REFRESH,options=@VertxEventOptions(localOnly=true))
+    public void onRefresh(String source) { trigger(); }
 
     private synchronized void trigger() {
         if (closing) return;
@@ -57,13 +58,8 @@ final class Events {
         }
     }
 
-    private synchronized void stop() {
+    synchronized void stop() {
         closing = true;
-        if (!active) lifecycle.complete(null);
-    }
-
-    Uni<Void> close() {
-        return consumer == null ? Uni.createFrom().voidItem()
-            : Uni.createFrom().completionStage(() -> consumer.unregister().toCompletionStage());
+        if (!active && lifecycle != null) lifecycle.complete(null);
     }
 }

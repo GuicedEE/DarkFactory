@@ -38,6 +38,10 @@
         </dependency>
         <dependency>
             <groupId>com.guicedee</groupId>
+            <artifactId>persistence</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.guicedee</groupId>
             <artifactId>vertx</artifactId>
         </dependency>
         <dependency>

@@ -5,7 +5,8 @@ import io.vertx.junit5.*;
 import io.smallrye.mutiny.Uni;
 import org.junit.jupiter.api.extension.ExtendWith;
 import io.vertx.core.json.*;
-import io.vertx.pgclient.PgBuilder;
+import com.guicedee.client.IGuiceContext;
+import com.guicedee.guicedinjection.GuiceApplication;
 
 import java.nio.file.*;
 import java.util.*;
@@ -15,7 +16,25 @@ import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import static org.junit.jupiter.api.Assertions.*;
 
+@ExtendWith(VertxExtension.class)
 class FactoryTest {
+    @org.junit.jupiter.api.io.TempDir Path directory;
+    enum Case { SUCCESS, TEST_FAILURE, PUSH_REJECTED }
+    @BeforeAll static void bootstrap() throws Exception {
+        if (System.getenv("FACTORY_TEST_DB")==null) return;
+        var config = Config.parse(Files.readString(Path.of("factory.example.json"))
+            .replace("DARK_FACTORY_DATABASE_URL","FACTORY_TEST_DB"));
+        System.setProperty("GUICEDEE_DISCOVERY_MODE","spi");
+        GuiceApplication.run(() -> {
+            IGuiceContext.registerModule("darkfactory");
+            Main.launch = new Main.Launch(config,false);
+        });
+    }
+
+    @AfterAll static void shutdown() {
+        if (Main.launch!=null) IGuiceContext.instance().destroy();
+    }
+
     String example() throws Exception { return Files.readString(Path.of("factory.example.json")); }
 
     @Test void configuration() throws Exception {
@@ -26,9 +45,46 @@ class FactoryTest {
 
     @Test void scope() {
         var files = new JsonObject().put("README.md","before");
-        assertThrows(IllegalArgumentException.class,() -> Patch.create(files,files));
-        assertThrows(IllegalArgumentException.class,() -> Patch.create(files,new JsonObject().put("other","bad")));
-        assertTrue(Patch.create(files,new JsonObject().put("README.md","after")).contains("+after"));
+        assertThrows(Delivery.Blocked.class,() -> Workspace.validate(files,files));
+        assertThrows(Delivery.Blocked.class,() -> Workspace.validate(files,new JsonObject().put("other","bad")));
+        Workspace.validate(files,new JsonObject().put("README.md","after"));
+        assertTrue(Delivery.githubOrigin("GuicedEE/Example","git@github.com:GuicedEE/Example.git"));
+        assertFalse(Delivery.githubOrigin("GuicedEE/Example","https://github.com/Other/Example.git"));
+    }
+
+    private Uni<Void> setup(Case scenario) {
+        return Commands.git(directory,"init","-b","working")
+            .chain(() -> Commands.git(directory,"config","user.name","Factory Test"))
+            .chain(() -> Commands.git(directory,"config","user.email","test@example.invalid"))
+            .chain(() -> Commands.git(directory,"init","--bare","-b","master","remote.git"))
+            .chain(() -> Commands.git(directory,"remote","add","origin",directory.resolve("remote.git").toString()))
+            .chain(() -> Commands.io(() -> {
+                for (String name : List.of("1.txt","2.txt","unrelated.txt"))
+                    Files.writeString(directory.resolve(name),"original");
+                Files.writeString(directory.resolve("Verify.java"),"""
+                    import java.nio.file.*;
+                    class Verify {
+                        public static void main(String[] args) throws Exception {
+                            if (args.length > 0 || !(Files.readString(Path.of("1.txt")).equals("changed") ||
+                                Files.readString(Path.of("2.txt")).equals("changed"))) throw new AssertionError();
+                        }
+                    }
+                    """);
+                return true;
+            }))
+            .chain(() -> Commands.git(directory,"add","1.txt","2.txt","unrelated.txt","Verify.java"))
+            .chain(() -> Commands.git(directory,"commit","-m","seed"))
+            .chain(() -> Commands.git(directory,"push","origin","HEAD:refs/heads/master"))
+            .chain(() -> Commands.io(() -> {
+                Files.writeString(directory.resolve("unrelated.txt"),"keep this edit");
+                if (scenario == Case.PUSH_REJECTED) {
+                    var hook = directory.resolve("remote.git/hooks/pre-receive");
+                    Files.writeString(hook,"#!/bin/sh\nexit 1\n");
+                    hook.toFile().setExecutable(true);
+                }
+                return true;
+            }))
+            .chain(() -> Commands.git(directory,"add","unrelated.txt")).replaceWithVoid();
     }
 
     private JsonObject item(int n,String revision) {
@@ -40,9 +96,22 @@ class FactoryTest {
     }
 
     @Test @EnabledIfEnvironmentVariable(named="FACTORY_TEST_DB",matches=".+")
-    @ExtendWith(VertxExtension.class)
-    @org.junit.jupiter.api.Timeout(30)
     void concurrentRunsAndReplay(Vertx vertx, VertxTestContext test) throws Exception {
+        exercise(vertx,test,Case.SUCCESS);
+    }
+
+    @Test @EnabledIfEnvironmentVariable(named="FACTORY_TEST_DB",matches=".+")
+    void failedTestsBlock(Vertx vertx, VertxTestContext test) throws Exception {
+        exercise(vertx,test,Case.TEST_FAILURE);
+    }
+
+    @Test @EnabledIfEnvironmentVariable(named="FACTORY_TEST_DB",matches=".+")
+    void rejectedPushBlocks(Vertx vertx, VertxTestContext test) throws Exception {
+        exercise(vertx,test,Case.PUSH_REJECTED);
+    }
+
+    private void exercise(Vertx vertx, VertxTestContext test, Case scenario) throws Exception {
+        boolean success = scenario == Case.SUCCESS;
         String template = example();
         String revision = UUID.randomUUID().toString();
         var server = vertx.createHttpServer();
@@ -57,6 +126,7 @@ class FactoryTest {
                     if (path.endsWith("/fields")) result = """
                         [{"id":123,"name":"Status","options":[
                           {"id":"active","name":{"raw":"In Progress"}},
+                          {"id":"blocked","name":{"raw":"Blocked"}},
                           {"id":"review","name":{"raw":"In Review"}}]}]
                         """;
                     else if (path.endsWith("/comments")) {
@@ -88,7 +158,7 @@ class FactoryTest {
                         if (task.containsKey("candidate")) answer = new JsonObject().put("approved",true);
                         else if (task.containsKey("advice")) {
                             if (task.getJsonArray("advice").size()!=2) throw new AssertionError();
-                            answer = new JsonObject().put("files",new JsonObject().put("README.md","changed"));
+                            answer = new JsonObject().put("files",new JsonObject().put(task.getJsonObject("files").fieldNames().iterator().next(),"changed"));
                         } else {
                             pending.add(exchange.response());
                             answer = new JsonObject().put("advice","test");
@@ -97,7 +167,7 @@ class FactoryTest {
                             .put("finish_reason","stop");
                         result = new JsonObject().put("choices",new JsonArray().add(choice)).encode();
                         if (answer.containsKey("advice")) {
-                            if (pending.size()==4) for (var response : pending) response.end(result);
+                            if (pending.size()==(success ? 4 : 2)) for (var response : pending) response.end(result);
                             return;
                         }
                     } else throw new AssertionError(path);
@@ -107,36 +177,60 @@ class FactoryTest {
                     test.failNow(failure);
                 }
             }));
-        Uni.createFrom().completionStage(() -> server.listen(0,"127.0.0.1").toCompletionStage()).chain(started -> {
+        setup(scenario).chain(() -> Uni.createFrom().completionStage(() -> server.listen(0,"127.0.0.1").toCompletionStage())).chain(started -> {
             String root = "http://127.0.0.1:"+server.actualPort();
             var json = new JsonObject(template.replace("http://127.0.0.1:11434",root));
             var scope = new JsonObject();
-            for (int i=1;i<=3;i++) scope.put("GuicedEE/DarkFactory#"+i,new JsonArray().add("README.md"));
-            json.getJsonArray("orchestrators").getJsonObject(0).put("mode","RUN").put("updateGitHub",true).put("workspaces",new JsonObject().put("GuicedEE/DarkFactory",".")).put("files",scope);
+            for (int i=1;i<=3;i++) {
+                if (!success && i==2) continue;
+                scope.put("GuicedEE/DarkFactory#"+i,new JsonArray().add(i+".txt"));
+            }
+            var command = new JsonArray().add(Path.of(System.getProperty("java.home"),"bin","java").toString()).add("Verify.java");
+            if (scenario==Case.TEST_FAILURE) command.add("fail");
+            var plan = new JsonObject().put("command",command).put("timeoutSeconds",20);
+            json.getJsonArray("orchestrators").getJsonObject(0).put("mode","RUN").put("updateGitHub",true)
+                .put("workspaces",new JsonObject().put("GuicedEE/DarkFactory",directory.toString()))
+                .put("tests",new JsonObject().put("GuicedEE/DarkFactory",plan)).put("files",scope);
             var config = Config.parse(json.encode());
 
-            var pool = PgBuilder.pool().using(vertx).connectingTo(System.getenv("FACTORY_TEST_DB")).build();
-            var rest = new RestClients(vertx.createHttpClient());
-            var history = new History(pool);
+            var rest = IGuiceContext.get(RestClients.class);
+            var history = IGuiceContext.get(History.class);
+            var pool = history.pool();
             var api = new Api(rest,root,null);
+            var delivery = new Delivery(history,api,(repo,url) -> Path.of(url).equals(directory.resolve("remote.git")));
             return history.initialize()
-                .chain(() -> new Factory(config,api,history).reconcile())
-                .chain(() -> new Factory(config,api,history).reconcile())
+                .chain(() -> new Factory(config,api,history,delivery).reconcile()
+                    .onFailure().recoverWithUni(error -> success ? Uni.createFrom().failure(error) : Uni.createFrom().voidItem()))
+                .chain(() -> new Factory(config,api,history,delivery).reconcile())
+                .chain(() -> Commands.git(directory,"branch","--show-current"))
+                .invoke(branch -> assertEquals("working",branch))
+                .chain(() -> Commands.git(directory,"diff","--cached","--name-only"))
+                .invoke(staged -> assertEquals("unrelated.txt",staged))
+                .chain(() -> Commands.git(directory,"--git-dir=remote.git","log","--format=%s","--name-only","master"))
+                .invoke(log -> {
+                    if (success) {
+                        assertTrue(log.contains("Resolve GuicedEE/DarkFactory#1\n\n1.txt"),log);
+                        assertTrue(log.contains("Resolve GuicedEE/DarkFactory#2\n\n2.txt"),log);
+                    } else assertFalse(log.contains("Resolve"),log);
+                })
                 .chain(() -> Uni.createFrom().completionStage(() -> pool.preparedQuery(
-                    "select event_id,run_id from factory_history where revision=$1 and state='REVIEWED'")
+                    "select event_id,run_id,state,detail from factory_history where revision=$1 and state in ('VERIFIED','FAILED')")
                     .execute(io.vertx.sqlclient.Tuple.of(revision)).toCompletionStage()))
                 .invoke(rows -> {
-                    assertEquals(8,calls.get());
-                    assertEquals(4,comments.get());
-                    assertEquals(2,updates.size());
-                    assertTrue(updates.values().stream().allMatch("review"::equals));
-                    assertEquals(2,rows.size());
+                    assertEquals(success ? 8 : 4,calls.get());
+                    assertEquals(success ? 4 : 2,comments.get());
+                    assertEquals(success ? 2 : 1,updates.size());
+                    assertTrue(updates.values().stream().allMatch((success ? "review" : "blocked")::equals));
+                    assertEquals(success ? 2 : 1,rows.size());
                     rows.forEach(row -> {
                         assertNotNull(row.getUUID("event_id"));
                         assertNotNull(row.getUUID("run_id"));
+                        var detail = row.getJsonObject("detail");
+                        if (success) assertTrue(detail.getBoolean("verified"));
+                        else assertTrue(detail.getString("error").contains(scenario==Case.TEST_FAILURE ?
+                                "Test command failed" : "git push exited"),detail.encode());
                     });
-                })
-                .eventually(rest::close).eventually(history::close);
+                });
         }).subscribe().with(rows -> test.completeNow(),test::failNow);
     }
 }

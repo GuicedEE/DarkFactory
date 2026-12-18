@@ -1,6 +1,6 @@
 # Run Dark Factory
 
-The Java 25 application starts GuicedEE in SPI mode and uses its Vert.x instance for REST, local events and the PostgreSQL client. Mutiny coordinates agent and issue completion. It runs independently of Python, gh and agent CLIs.
+The Java 25 entry point uses `GuiceApplication.run`. GuicedEE discovers the factory module, REST endpoint declarations, local event handlers and startup and shutdown hooks through JPMS and classpath service providers. Its Persistence PostgreSQL datasource supplies the named SQL client for atomic history claims. Mutiny coordinates model calls and process completion. The application runs Git and the configured test executable directly.
 
 ## Start
 
@@ -24,13 +24,31 @@ The example monitors GuicedEE project 13. Omit `--once` to keep the application 
 
 ## Run agents
 
-Add an orchestrator per project, each with a unique name and project number. Set `mode` to `RUN` and configure the exact existing UTF-8 files the team can read and replace for each issue. For example, set `workspaces` to `{"GuicedEE/Example":"C:/Java/Example"}` and use this value for `files` in a test project with the corresponding issue.
+Set each orchestrator's project, agents and issue scopes in JSON. For direct delivery, set `mode` to `RUN` and `updateGitHub` to true. The example defaults to MONITOR. Merge these fields into an orchestrator for a Windows Maven project.
 
 ```json
-{"GuicedEE/Example#42":["src/main/java/example/Service.java","src/test/java/example/ServiceTest.java"]}
+{
+  "mode": "RUN",
+  "updateGitHub": true,
+  "workspaces": {"GuicedEE/Example":"C:/Java/Example"},
+  "tests": {
+    "GuicedEE/Example": {
+      "command":["cmd.exe","/d","/c","mvn","-B","verify"],
+      "timeoutSeconds":900
+    }
+  },
+  "files": {
+    "GuicedEE/Example#42":["src/main/java/example/Service.java","src/test/java/example/ServiceTest.java"],
+    "GuicedEE/Example#43":["src/main/java/example/Parser.java","src/test/java/example/ParserTest.java"]
+  }
+}
 ```
 
-Only open, unarchived Ready issues with the configured label and scope enter execution. Every native blocker must be Done on the project and closed as completed. The application reads existing local files under the mapped workspace root and fingerprints their content with SHA-256. The issue text and those files go to the configured model endpoints. Use endpoints authorized to receive that data. Protect database access because history includes generated code and review text.
+On Unix, use `["mvn","-B","verify"]`. Supply Git credentials through the local Git credential helper and configure a Git author. The REST token must support project updates and issue comments. Commands come from trusted JSON and run under the application account in the working directory. Tests can execute changed code. Use a worker account with appropriate permissions and keep credentials out of the configured arguments and test output.
+
+Every agent uses the same existing checkout and current branch. Assign disjoint paths to issues. Each writer can change the listed UTF-8 files or create a listed missing file. Git tracks the edits in place. No clones, worktrees or branch switches are made. Changes outside an issue's scope stay out of its commit. Concurrent tests see the same working directory, so use separate build outputs where needed.
+
+The team picks up open, unarchived Ready issues with the configured label and scope when all native blockers are Done and closed as completed. The issue and scoped source content go to the configured model endpoints. Protect access to those endpoints and PostgreSQL, which stores generated code, review feedback and test output.
 
 Each agent specifies a name, role, model ID and instructions. Use the exact model ID served by the endpoint. Provider options are
 
@@ -42,7 +60,7 @@ Each agent specifies a name, role, model ID and instructions. Use the exact mode
 
 An explicit `endpoint` overrides the full URL. Remove the sample local URL when switching to a hosted provider. Use HTTPS outside loopback. For compatible chat models, `effort` accepts Low, Medium or High. Local endpoints must support JSON object output and non-streaming chat completions.
 
-Advisors run together, one implementer uses their advice, and reviewers examine the resulting files concurrently. Every reviewer must approve for export. `maxIssues` and `maxAgents` apply across the process, with `concurrency` limiting issues per project. Each completion immediately releases capacity to queued work. PostgreSQL deduplicates claims by issue and GitHub updated_at across processes and restarts. A failed or interrupted claim remains recorded. Investigate the run before updating the issue to trigger a new revision.
+Advisors run together, one implementer uses their advice, and reviewers examine the resulting files concurrently. After every reviewer approves, the application writes the files and runs the test command. `maxIssues` and `maxAgents` apply across the process, with `concurrency` limiting issues per project. Each completion immediately releases capacity to queued work. PostgreSQL deduplicates claims by issue and GitHub updated_at across processes and restarts. A failed or interrupted claim remains recorded. Investigate the run before updating the issue to trigger a new revision.
 
 ## Inspect output
 
@@ -51,15 +69,10 @@ SELECT recorded_at, project, orchestrator, issue, run_id, agent, role, model, st
 FROM factory_history ORDER BY recorded_at DESC LIMIT 50;
 ```
 
-Inspect `detail` for the source fingerprint, results and reviewer feedback. Export a REVIEWED run by UUID to a new patch file in the working directory.
+Inspect `detail` for file paths, test arguments, exit code, output tail and revisions. The application serializes commit and push operations per checkout. It commits only the issue paths, pushes that commit directly to `origin` on `master`, and verifies the remote SHA. It comments with evidence before setting In Review. Acceptance and closure remain independent.
 
-```powershell
-.\target\darkfactory.exe factory.json --export $run
-git apply --check "$run.patch"
-```
-
-Check the patch in the target repository against the original local files. Review and run the owning repository's tests before delivery. REVIEWED means model approval only. With `updateGitHub: true`, RUN posts progress comments and moves Ready work to In Progress, then In Review or Blocked. The example disables writes. The runtime never executes generated code, pushes changes or closes issues.
+Test failures, changed inputs, rejected pushes and remote mismatches produce a Blocked report. The application leaves failed work in place for inspection. It never force-pushes. The checkout's HEAD must match remote master before committing so an unrelated local commit cannot be pushed accidentally.
 
 ## Verify
 
-Set `FACTORY_TEST_DB` to a disposable PostgreSQL URI for `mvn verify`. The integration test uses real PostgreSQL and loopback Vert.x HTTP fixtures for GitHub pagination, dependencies, concurrent model requests and duplicate suppression. Without that variable the database test is skipped.
+Set `FACTORY_TEST_DB` to a disposable PostgreSQL URI for `mvn verify`. The integration test uses real PostgreSQL and loopback Vert.x HTTP fixtures for GitHub pagination, dependencies, concurrent model requests, issue comments and project updates. It runs actual test processes and pushes to a temporary local Git remote, including rejection and failure scenarios. Without that variable the database test is skipped.

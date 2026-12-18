@@ -27,8 +27,16 @@ record Config(String databaseEnv, String githubTokenEnv, int maxIssues,
                 throw new IllegalArgumentException("Expected HTTPS or loopback model endpoint");
         }
     }
+    record TestPlan(List<String> command, int timeoutSeconds) {
+        TestPlan {
+            command = List.copyOf(command);
+            if (command.isEmpty() || timeoutSeconds < 1 || timeoutSeconds > 86400)
+                throw new IllegalArgumentException("Configure a test command and timeout");
+            required(command.getFirst());
+        }
+    }
     record Orchestrator(String name, int project, Mode mode, String label, int concurrency,
-                        boolean updateGitHub, Map<String,String> workspaces,
+                        boolean updateGitHub, Map<String,String> workspaces, Map<String,TestPlan> tests,
                         List<Agent> agents, Map<String,List<String>> files) {
         Orchestrator {
             required(name, label);
@@ -36,19 +44,28 @@ record Config(String databaseEnv, String githubTokenEnv, int maxIssues,
             if (project < 1 || concurrency < 1) throw new IllegalArgumentException("Invalid project or concurrency");
             agents = List.copyOf(agents);
             workspaces = Map.copyOf(workspaces);
+            tests = tests == null ? Map.of() : Map.copyOf(tests);
+            if (mode == Mode.RUN && (!updateGitHub || files.isEmpty()))
+                throw new IllegalArgumentException("RUN requires GitHub updates and scoped issues");
             files = Map.copyOf(files);
             if (agents.stream().map(Agent::name).distinct().count() != agents.size() ||
                 agents.stream().filter(a -> a.role == Role.IMPLEMENTER).count() != 1 ||
                 agents.stream().noneMatch(a -> a.role == Role.REVIEWER))
                 throw new IllegalArgumentException("Use unique agents, one implementer and at least one reviewer");
             var roots = workspaces;
+            var checks = tests;
             files.forEach((key, paths) -> {
                 if (!key.matches("GuicedEE/[\\w.-]+#[1-9][0-9]*") || paths.isEmpty() || paths.size()>30)
                     throw new IllegalArgumentException("Invalid issue scope");
-                required(roots.get(key.split("#")[0]));
+                String repository = key.split("#")[0];
+                if (repository.endsWith("/.") || repository.contains("..")) throw new IllegalArgumentException("Invalid repository");
+                required(roots.get(repository));
+                if (mode == Mode.RUN && !checks.containsKey(repository))
+                    throw new IllegalArgumentException("Missing test plan for " + repository);
                 for (String path : paths)
                     if (!path.matches("[a-zA-Z0-9_][a-zA-Z0-9_./-]*") || path.contains("..") ||
-                        path.contains("/.") || path.contains("//") || path.endsWith("/"))
+                        path.contains("/.") || path.contains("//") || path.endsWith("/") ||
+                        path.toLowerCase(Locale.ROOT).matches(".*(\\.(pem|key|p12|pfx|jks|keystore)|/id_rsa|^id_rsa|credentials\\.json)$"))
                         throw new IllegalArgumentException("Invalid source path");
             });
         }
@@ -56,6 +73,17 @@ record Config(String databaseEnv, String githubTokenEnv, int maxIssues,
     Config {
         required(databaseEnv, githubTokenEnv);
         orchestrators = List.copyOf(orchestrators);
+        var owners = new HashMap<String,String>();
+        for (var team : orchestrators) {
+            if (team.mode() != Mode.RUN) continue;
+            team.files().forEach((issue,paths) -> {
+                for (String path : paths) {
+                    String key = (issue.split("#")[0]+"/"+path).toLowerCase(Locale.ROOT);
+                    String previous = owners.putIfAbsent(key,issue);
+                    if (previous != null) throw new IllegalArgumentException("Overlapping file "+path+" in "+previous+" and "+issue);
+                }
+            });
+        }
         if (maxIssues < 1 || maxAgents < 1 || orchestrators.isEmpty() ||
             orchestrators.stream().map(Orchestrator::name).distinct().count()!=orchestrators.size() ||
             orchestrators.stream().map(Orchestrator::project).distinct().count()!=orchestrators.size())

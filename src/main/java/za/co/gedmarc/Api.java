@@ -109,6 +109,18 @@ final class Api {
         Progress(String status) { this.status = status; }
     }
 
+    Uni<Void> confirm(History.Run run) {
+        var issue = run.issue();
+        String url = github+"/orgs/GuicedEE/projectsV2/"+run.team().project()+"/items/"+issue.item();
+        return request(url+"?fields="+issue.field().getLong("id"),token,null).invoke(reply -> {
+            var current = new JsonObject(reply.body());
+            var content = current.getJsonObject("content");
+            if (!Progress.WORKING.status.equals(status(current)) || current.getValue("archived_at") != null ||
+                !"open".equals(content.getString("state")) || !Objects.equals(content.getString("body"),issue.body()) ||
+                !Objects.equals(content.getString("title"),issue.title())) throw new Delivery.Blocked("Issue changed");
+        }).replaceWithVoid();
+    }
+
     Uni<Void> update(History.Run run, Progress progress, String message) {
         if (!run.team().updateGitHub()) return Uni.createFrom().voidItem();
         return Uni.createFrom().deferred(() -> {
@@ -136,7 +148,7 @@ final class Api {
     Uni<JsonObject> ask(Agent agent, JsonObject context) {
         String contract = switch(agent.role()) {
             case ADVISOR -> "Return JSON {\"advice\":\"...\"}.";
-            case IMPLEMENTER -> "Return JSON {\"summary\":\"...\",\"files\":{\"path\":\"complete replacement text\"}}. Change only supplied files.";
+            case IMPLEMENTER -> "Return JSON {\"summary\":\"...\",\"files\":{\"path\":\"complete replacement text\"}}. Change only supplied files. Null content means a new file.";
             case REVIEWER -> "Return JSON {\"approved\":true or false,\"reason\":\"...\"}.";
         };
         String system = agent.instructions()+

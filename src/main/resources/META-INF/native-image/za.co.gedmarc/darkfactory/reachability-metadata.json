@@ -1,4 +1,5 @@
 {
+  "resources": [{"glob": "META-INF/vertx/vertx-version.txt"}],
   "reflection": [
     {
       "type": "com.guicedee.vertx.auth.oauth2.OAuth2AuthenticationProvider",

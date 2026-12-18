@@ -10,6 +10,7 @@
     "label": "dark-factory",
     "concurrency": 2,
     "updateGitHub": false, "workspaces": {}, "files": {},
+    "tests": {"GuicedEE/DarkFactory":{"command":["cmd.exe","/d","/c","mvn","-B","verify"],"timeoutSeconds":900}},
     "agents": [
       {"name":"design","role":"ADVISOR","provider":"Local","endpoint":"http://127.0.0.1:11434/v1/chat/completions","model":"qwen3-coder","instructions":"Identify the minimum change and its constraints."},
       {"name":"tests","role":"ADVISOR","provider":"Local","endpoint":"http://127.0.0.1:11434/v1/chat/completions","model":"qwen3-coder","instructions":"Identify regression cases and propose tests."},

@@ -7,21 +7,16 @@ import org.apache.logging.log4j.LogManager;
 import java.util.UUID;
 import static za.co.gedmarc.Config.*;
 
-record History(Pool pool) {
+record History(@com.google.inject.name.Named("factory-history") SqlClient pool) {
     @com.google.inject.Inject History {}
 
     Uni<Void> close() {
         return Uni.createFrom().completionStage(() -> pool.close().toCompletionStage());
     }
 
-    enum State { SCANNED, CLAIMED, STARTED, FINISHED, REVIEWED, REJECTED, FAILED }
+    enum State { SCANNED, CLAIMED, STARTED, FINISHED, REVIEWED, REJECTED, CHECKED_OUT, EDITED, TESTING, TESTED, COMMITTED, PUSHED, VERIFIED, REPORTED, FAILED }
     record Run(UUID id, Orchestrator team, Api.Issue issue) {
         Run(Orchestrator team, Api.Issue issue) { this(UUID.randomUUID(), team, issue); }
-    }
-
-    Uni<String> patch(UUID run) {
-        return Uni.createFrom().completionStage(() -> pool.preparedQuery("SELECT detail->>'patch' FROM factory_history WHERE run_id=$1 AND state='REVIEWED'")
-            .execute(Tuple.of(run)).toCompletionStage()).map(rows -> rows.iterator().next().getString(0));
     }
 
     Uni<Void> initialize() {
@@ -53,7 +48,11 @@ record History(Pool pool) {
             if (inserted) LogManager.getLogger(History.class).info(
                 "project={} orchestrator={} issue={} run={} agent={} state={} {}",
                 run.team.project(),run.team.name(),key,run.id(),name,state,
-                state == State.SCANNED || state == State.FAILED ? detail.encode() : "");
+                switch (state) {
+                    case SCANNED, TESTING, COMMITTED, VERIFIED -> detail.encode();
+                    case TESTED -> "exit="+detail.getInteger("exit");
+                    default -> "";
+                });
         });
     }
 }

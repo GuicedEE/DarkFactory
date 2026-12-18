@@ -1,28 +1,47 @@
 package za.co.gedmarc;
 
 import com.google.inject.Inject;
+import com.guicedee.client.IGuiceContext;
+import com.guicedee.client.services.lifecycle.*;
 import io.smallrye.mutiny.Uni;
-import io.vertx.core.Vertx;
-import io.vertx.core.buffer.Buffer;
-import io.vertx.core.file.OpenOptions;
-import java.util.UUID;
+import io.smallrye.mutiny.infrastructure.Infrastructure;
+import org.apache.logging.log4j.LogManager;
+import java.util.List;
 
-record Application(Vertx vertx, Factory factory, Events events, History history, RestClients rest) {
-    @Inject Application {}
+public final class Application implements IGuicePostStartup<Application>, IGuicePreDestroy<Application> {
+    @Inject Factory factory;
+    @Inject Events events;
+    @Inject History history;
+    @Inject Main.Launch launch;
 
-    Uni<Void> run(String[] args) {
-        return history.initialize().chain(() -> switch (args.length) {
-            case 3 -> export(UUID.fromString(args[2]));
-            case 2 -> factory.reconcile();
-            default -> events.start();
-        }).eventually(events::close).eventually(rest::close).eventually(history::close);
+    @Override public Integer sortOrder() { return 1000; }
+
+    @Override public List<Uni<Boolean>> postLoad() {
+        return List.of(history.initialize().replaceWith(true));
     }
 
-    private Uni<Void> export(UUID id) {
-        var options = new OpenOptions().setCreateNew(true).setWrite(true).setRead(false);
-        return history.patch(id).chain(text -> Uni.createFrom()
-            .completionStage(() -> vertx.fileSystem().open(id+".patch",options).toCompletionStage())
-            .chain(file -> Uni.createFrom().completionStage(() -> file.write(Buffer.buffer(text),0).toCompletionStage())
-                .eventually(() -> Uni.createFrom().completionStage(() -> file.close().toCompletionStage()))));
+    void run() {
+        (launch.once() ? factory.reconcile() : events.start())
+            .eventually(history::close)
+            .subscribe().with(done -> shutdown(false),failure -> {
+                LogManager.getLogger(Application.class).error("Factory failed ({})",failure.getClass().getSimpleName());
+                shutdown(true);
+            });
+    }
+
+    @Override public void onDestroy() {
+        if (events != null) events.stop();
+    }
+
+    private void shutdown(boolean failed) {
+        Thread.ofPlatform().daemon(false).name("factory-shutdown").start(() -> {
+            try { IGuiceContext.instance().destroy(); }
+            finally {
+                Infrastructure.getDefaultWorkerPool().shutdownNow();
+                if (Infrastructure.getDefaultExecutor() instanceof java.util.concurrent.ExecutorService workers)
+                    workers.shutdown();
+                if (failed) System.exit(1);
+            }
+        });
     }
 }
