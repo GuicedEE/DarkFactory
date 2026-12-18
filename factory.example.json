@@ -5,12 +5,13 @@
   "maxAgents": 8,
   "orchestrators": [{
     "name": "factory",
+    "organization": "GuicedEE",
     "project": 13,
     "mode": "MONITOR",
     "label": "dark-factory",
     "concurrency": 2,
     "updateGitHub": false, "workspaces": {}, "files": {},
-    "tests": {"GuicedEE/DarkFactory":{"command":["cmd.exe","/d","/c","mvn","-B","verify"],"timeoutSeconds":900}},
+    "tests": {},
     "agents": [
       {"name":"design","role":"ADVISOR","provider":"ChatGPT","keyEnv":"OPENAI_API_KEY","model":"Astra63","effort":"Light","instructions":"Identify the minimum change and its constraints."},
       {"name":"tests","role":"ADVISOR","provider":"ChatGPT","keyEnv":"OPENAI_API_KEY","model":"Astra63","effort":"Light","instructions":"Identify regression cases and propose tests."},

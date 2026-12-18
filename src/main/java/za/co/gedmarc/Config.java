@@ -39,16 +39,22 @@ record Config(String databaseEnv, String githubTokenEnv, int maxIssues,
             required(command.getFirst());
         }
     }
-    record Orchestrator(String name, int project, Mode mode, String label, int concurrency,
+    record Orchestrator(String name, String organization, int project, Mode mode, String label, int concurrency,
                         boolean updateGitHub, Map<String,String> workspaces, Map<String,TestPlan> tests,
                         List<Agent> agents, Map<String,List<String>> files) {
         Orchestrator {
-            required(name, label);
+            required(name, organization, label);
+            if (!organization.matches("[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*") || organization.length()>39)
+                throw new IllegalArgumentException("Invalid GitHub organization");
             Objects.requireNonNull(mode);
             if (project < 1 || concurrency < 1) throw new IllegalArgumentException("Invalid project or concurrency");
             agents = List.copyOf(agents);
             workspaces = Map.copyOf(workspaces);
             tests = tests == null ? Map.of() : Map.copyOf(tests);
+            for (var repositories : List.of(workspaces.keySet(), tests.keySet()))
+                for (String repository : repositories)
+                    if (!repository.startsWith(organization+"/") || !validRepository(organization,repository))
+                        throw new IllegalArgumentException("Expected a repository under " + organization);
             if (mode == Mode.RUN && (!updateGitHub || files.isEmpty()))
                 throw new IllegalArgumentException("RUN requires GitHub updates and scoped issues");
             files = Map.copyOf(files);
@@ -59,10 +65,9 @@ record Config(String databaseEnv, String githubTokenEnv, int maxIssues,
             var roots = workspaces;
             var checks = tests;
             files.forEach((key, paths) -> {
-                if (!key.matches("GuicedEE/[\\w.-]+#[1-9][0-9]*") || paths.isEmpty() || paths.size()>30)
+                if (!key.matches("[^#]+#[1-9][0-9]*") || paths.isEmpty() || paths.size()>30)
                     throw new IllegalArgumentException("Invalid issue scope");
                 String repository = key.split("#")[0];
-                if (repository.endsWith("/.") || repository.contains("..")) throw new IllegalArgumentException("Invalid repository");
                 required(roots.get(repository));
                 if (mode == Mode.RUN && !checks.containsKey(repository))
                     throw new IllegalArgumentException("Missing test plan for " + repository);
@@ -73,6 +78,18 @@ record Config(String databaseEnv, String githubTokenEnv, int maxIssues,
                         throw new IllegalArgumentException("Invalid source path");
             });
         }
+
+        private static boolean validRepository(String owner, String repository) {
+            return repository != null && repository.regionMatches(true,0,owner+"/",0,owner.length()+1)
+                && repository.substring(owner.length()+1).matches("[\\w.-]+")
+                && !repository.endsWith("/.") && !repository.contains("..");
+        }
+
+        String scopedRepository(String repository) {
+            return validRepository(organization,repository) ? organization + repository.substring(organization.length()) : null;
+        }
+
+        String projectPath() { return "/orgs/" + organization + "/projectsV2/" + project; }
     }
     Config {
         required(databaseEnv, githubTokenEnv);
@@ -90,7 +107,7 @@ record Config(String databaseEnv, String githubTokenEnv, int maxIssues,
         }
         if (maxIssues < 1 || maxAgents < 1 || orchestrators.isEmpty() ||
             orchestrators.stream().map(Orchestrator::name).distinct().count()!=orchestrators.size() ||
-            orchestrators.stream().map(Orchestrator::project).distinct().count()!=orchestrators.size())
+            orchestrators.stream().map(team -> team.projectPath().toLowerCase(Locale.ROOT)).distinct().count()!=orchestrators.size())
             throw new IllegalArgumentException("Check limits and unique project assignments");
     }
     static Config parse(String json) {

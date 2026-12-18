@@ -120,7 +120,8 @@ final class Factory {
         while (error.getCause()!=null) error = error.getCause();
         String reason = error.getClass().getSimpleName();
         if (error.getMessage()!=null && error.getMessage().matches("HTTP [0-9]{3}")) reason = error.getMessage();
-        LogManager.getLogger(Factory.class).error("project={} run={} failure={}",run.team().project(),run.id(),reason);
+        LogManager.getLogger(Factory.class).error("organization={} project={} run={} failure={}",
+            run.team().organization(),run.team().project(),run.id(),reason);
         return history.recordEvent(run,agent,FAILED,new JsonObject().put("error",reason));
     }
 }

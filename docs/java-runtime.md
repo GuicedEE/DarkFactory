@@ -24,22 +24,25 @@ The example monitors GuicedEE project 13. Omit `--once` to keep the application 
 
 ## Run agents
 
-Set each orchestrator's project, agents and issue scopes in JSON. For direct delivery, set `mode` to `RUN` and `updateGitHub` to true. The example defaults to MONITOR. Merge these fields into an orchestrator for a Windows Maven project.
+Set `organization` and `project` on each orchestrator. Use the GitHub organization login, for example `"organization": "Example-Org"`. The same project number can appear in different organizations. Only issues from repositories owned by the configured organization are eligible. Use the same organization spelling in the keys of `workspaces`, `tests` and `files`.
+
+For direct delivery, set `mode` to `RUN` and `updateGitHub` to true. The example defaults to MONITOR. Merge these fields into an orchestrator for a Windows Maven project.
 
 ```json
 {
+  "organization": "Example-Org",
   "mode": "RUN",
   "updateGitHub": true,
-  "workspaces": {"GuicedEE/Example":"C:/Java/Example"},
+  "workspaces": {"Example-Org/Example":"C:/Java/Example"},
   "tests": {
-    "GuicedEE/Example": {
+    "Example-Org/Example": {
       "command":["cmd.exe","/d","/c","mvn","-B","verify"],
       "timeoutSeconds":900
     }
   },
   "files": {
-    "GuicedEE/Example#42":["src/main/java/example/Service.java","src/test/java/example/ServiceTest.java"],
-    "GuicedEE/Example#43":["src/main/java/example/Parser.java","src/test/java/example/ParserTest.java"]
+    "Example-Org/Example#42":["src/main/java/example/Service.java","src/test/java/example/ServiceTest.java"],
+    "Example-Org/Example#43":["src/main/java/example/Parser.java","src/test/java/example/ParserTest.java"]
   }
 }
 ```
@@ -76,7 +79,7 @@ Advisors run together, one implementer uses their advice, and reviewers examine 
 ## Inspect output
 
 ```sql
-SELECT recorded_at, project, orchestrator, issue, run_id, agent, role, model, state
+SELECT recorded_at, organization, project, orchestrator, issue, run_id, agent, role, model, state
 FROM factory_history ORDER BY recorded_at DESC LIMIT 50;
 ```
 

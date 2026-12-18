@@ -28,7 +28,7 @@ final class Api {
 
     private Uni<Reply> request(String url, String bearer, JsonObject body, HttpMethod method) {
         var headers = new HashMap<String,String>();
-        headers.put("User-Agent","GuicedEE-DarkFactory");
+        headers.put("User-Agent","DarkFactory");
         if (url.startsWith(github+"/")) {
             headers.put("X-GitHub-Api-Version","2026-03-10");
             headers.put("Accept","application/vnd.github+json");
@@ -69,7 +69,7 @@ final class Api {
     }
 
     Uni<Board> scan(Orchestrator team) {
-        String project = "/orgs/GuicedEE/projectsV2/"+team.project();
+        String project = team.projectPath();
         return pages(project+"/fields").map(fields -> fields.stream().filter(f -> "Status".equals(f.getString("name")))
             .findFirst().orElseThrow())
             .chain(field -> pages(project+"/items?fields="+field.getLong("id"))
@@ -87,8 +87,8 @@ final class Api {
             if (!"Issue".equals(item.getString("content_type")) || item.getValue("archived_at") != null ||
                 !"Ready".equals(status(item))) continue;
             var issue = item.getJsonObject("content");
-            String repo = issue.getJsonObject("repository").getString("full_name");
-            if (!repo.matches("GuicedEE/[\\w.-]+") || !"open".equals(issue.getString("state")) ||
+            String repo = team.scopedRepository(issue.getJsonObject("repository").getString("full_name"));
+            if (repo == null || !"open".equals(issue.getString("state")) ||
                 issue.getJsonArray("labels").stream().noneMatch(l -> team.label().equals(((JsonObject)l).getString("name"))))
                 continue;
             int number = issue.getInteger("number");
@@ -113,7 +113,7 @@ final class Api {
 
     Uni<Void> confirm(History.Run run) {
         var issue = run.issue();
-        String url = github+"/orgs/GuicedEE/projectsV2/"+run.team().project()+"/items/"+issue.item();
+        String url = github+run.team().projectPath()+"/items/"+issue.item();
         return request(url+"?fields="+issue.field().getLong("id"),token,null).invoke(reply -> {
             var current = new JsonObject(reply.body());
             var content = current.getJsonObject("content");
@@ -131,7 +131,7 @@ final class Api {
             String option = field.getJsonArray("options").stream().map(JsonObject.class::cast)
                 .filter(o -> progress.status.equals(o.getJsonObject("name").getString("raw")))
                 .findFirst().orElseThrow().getString("id");
-            String item = github+"/orgs/GuicedEE/projectsV2/"+run.team().project()+"/items/"+issue.item();
+            String item = github+run.team().projectPath()+"/items/"+issue.item();
             var change = new JsonObject().put("fields",new JsonArray()
                 .add(new JsonObject().put("id",field.getLong("id")).put("value",option)));
             String comments = github+"/repos/"+issue.key().replace("#","/issues/")+"/comments";

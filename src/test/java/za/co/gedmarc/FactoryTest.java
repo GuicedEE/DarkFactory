@@ -47,6 +47,24 @@ class FactoryTest {
         assertThrows(tools.jackson.databind.exc.ValueInstantiationException.class,() -> Config.parse(example().replace("IMPLEMENTER","ADVISOR")));
     }
 
+    @Test void organizations() throws Exception {
+        var json = new JsonObject(example());
+        var teams = json.getJsonArray("orchestrators");
+        var second = teams.getJsonObject(0).copy().put("name","second").put("organization","Example-Org");
+        teams.add(second);
+        var team = Config.parse(json.encode()).orchestrators().getLast();
+        assertEquals("/orgs/Example-Org/projectsV2/13",team.projectPath());
+        assertEquals("Example-Org/Repo",team.scopedRepository("example-org/Repo"));
+        assertNull(team.scopedRepository("Example-Org-Other/Repo"));
+        second.put("workspaces",new JsonObject().put("Other/Repo","repo"));
+        assertThrows(tools.jackson.databind.DatabindException.class, () -> Config.parse(json.encode()));
+        second.put("workspaces",new JsonObject());
+        for (String invalid : List.of("", "../Other", "guicedee")) {
+            second.put("organization",invalid);
+            assertThrows(tools.jackson.databind.DatabindException.class, () -> Config.parse(json.encode()));
+        }
+    }
+
     @Test void approvedModels() throws Exception {
         var json = example();
         for (var agent : Config.parse(json).orchestrators().getFirst().agents()) {
@@ -118,7 +136,7 @@ class FactoryTest {
 
     private JsonObject item(int n,String revision) {
         var content = new JsonObject().put("id",n).put("number",n).put("title","Fix").put("body","Change text")
-            .put("updated_at",revision).put("repository",new JsonObject().put("full_name","GuicedEE/DarkFactory"))
+            .put("updated_at",revision).put("repository",new JsonObject().put("full_name","Example-Org/DarkFactory"))
             .put("state","open").put("labels",new JsonArray().add(new JsonObject().put("name","dark-factory")));
         return new JsonObject().put("id",n).put("content_type","Issue").put("content",content)
             .put("fields",new JsonArray("[{\"name\":\"Status\",\"value\":{\"name\":{\"raw\":\"Ready\"}}}]"));
@@ -142,7 +160,7 @@ class FactoryTest {
     private void exercise(Vertx vertx, VertxTestContext test, Case scenario) throws Exception {
         Assumptions.assumeTrue(Main.launch != null, "FACTORY_TEST_DB is required for integration tests");
         boolean success = scenario == Case.SUCCESS;
-        String template = example();
+        String template = example().replace("GuicedEE","Example-Org");
         String revision = UUID.randomUUID().toString();
         var server = vertx.createHttpServer();
         var calls = new AtomicInteger();
@@ -152,6 +170,8 @@ class FactoryTest {
         server.requestHandler(exchange -> exchange.body().onSuccess(body -> {
                 try {
                     String path = exchange.path();
+                    if (path.startsWith("/orgs/")) assertTrue(path.startsWith("/orgs/Example-Org/projectsV2/13/"),path);
+                    if (path.startsWith("/repos/")) assertTrue(path.startsWith("/repos/Example-Org/DarkFactory/issues/"),path);
                     String result;
                     if (path.endsWith("/fields")) result = """
                         [{"id":123,"name":"Status","options":[
@@ -176,7 +196,9 @@ class FactoryTest {
                     else if (path.endsWith("/items")) {
                         if (!exchange.query().contains("fields=123")) throw new AssertionError();
                         exchange.response().putHeader("Link","<http://127.0.0.1:"+server.actualPort()+"/page2>; rel=\"next\"");
-                        result = new JsonArray().add(item(3,revision)).add(item(1,revision)).encode();
+                        var foreign = item(4,revision);
+                        foreign.getJsonObject("content").getJsonObject("repository").put("full_name","Other/DarkFactory");
+                        result = new JsonArray().add(foreign).add(item(3,revision)).add(item(1,revision)).encode();
                     } else if (path.equals("/page2")) result = new JsonArray().add(item(2,revision)).encode();
                     else if (path.endsWith("/blocked_by")) result = path.contains("/3/") ? "[{\"id\":55}]" : "[]";
                     else if (path.equals("/v1/chat/completions")) {
@@ -218,14 +240,14 @@ class FactoryTest {
             var scope = new JsonObject();
             for (int i=1;i<=3;i++) {
                 if (!success && i==2) continue;
-                scope.put("GuicedEE/DarkFactory#"+i,new JsonArray().add(i+".txt"));
+                scope.put("Example-Org/DarkFactory#"+i,new JsonArray().add(i+".txt"));
             }
             var command = new JsonArray().add(Path.of(Environment.getSystemPropertyOrEnvironment("java.home"),"bin","java").toString()).add("Verify.java");
             if (scenario==Case.TEST_FAILURE) command.add("fail");
             var plan = new JsonObject().put("command",command).put("timeoutSeconds",20);
             json.getJsonArray("orchestrators").getJsonObject(0).put("mode","RUN").put("updateGitHub",true)
-                .put("workspaces",new JsonObject().put("GuicedEE/DarkFactory",directory.toString()))
-                .put("tests",new JsonObject().put("GuicedEE/DarkFactory",plan)).put("files",scope);
+                .put("workspaces",new JsonObject().put("Example-Org/DarkFactory",directory.toString()))
+                .put("tests",new JsonObject().put("Example-Org/DarkFactory",plan)).put("files",scope);
             var config = Config.parse(json.encode());
 
             var rest = IGuiceContext.get(RestClients.class);
@@ -244,12 +266,12 @@ class FactoryTest {
                 .chain(() -> Commands.git(directory,"--git-dir=remote.git","log","--format=%s","--name-only","master"))
                 .invoke(log -> {
                     if (success) {
-                        assertTrue(log.contains("Resolve GuicedEE/DarkFactory#1\n\n1.txt"),log);
-                        assertTrue(log.contains("Resolve GuicedEE/DarkFactory#2\n\n2.txt"),log);
+                        assertTrue(log.contains("Resolve Example-Org/DarkFactory#1\n\n1.txt"),log);
+                        assertTrue(log.contains("Resolve Example-Org/DarkFactory#2\n\n2.txt"),log);
                     } else assertFalse(log.contains("Resolve"),log);
                 })
                 .chain(() -> Uni.createFrom().completionStage(() -> pool.preparedQuery(
-                    "select event_id,run_id,state,detail from factory_history where revision=$1 and state in ('VERIFIED','FAILED')")
+                    "select event_id,run_id,organization,state,detail from factory_history where revision=$1 and state in ('VERIFIED','FAILED')")
                     .execute(io.vertx.sqlclient.Tuple.of(revision)).toCompletionStage()))
                 .invoke(rows -> {
                     assertEquals(success ? 8 : 4,calls.get());
@@ -258,6 +280,7 @@ class FactoryTest {
                     assertTrue(updates.values().stream().allMatch((success ? "review" : "blocked")::equals));
                     assertEquals(success ? 2 : 1,rows.size());
                     rows.forEach(row -> {
+                        assertEquals("Example-Org", row.getString("organization"));
                         assertNotNull(row.getUUID("event_id"));
                         assertNotNull(row.getUUID("run_id"));
                         var detail = row.getJsonObject("detail");

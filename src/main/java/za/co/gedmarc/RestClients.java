@@ -19,12 +19,12 @@ public final class RestClients {
     private RestClient<byte[],String> read;
 
     @Inject @Named("factory.github.status")
-    @Endpoint(url="https://api.github.com/orgs/GuicedEE/projectsV2/{project}/items/{item}",method="PATCH",
+    @Endpoint(url="https://api.github.com/orgs/{organization}/projectsV2/{project}/items/{item}",method="PATCH",
         options=@EndpointOptions(followRedirects=false,readTimeout=30000))
     private RestClient<byte[],String> status;
 
     @Inject @Named("factory.github.comment")
-    @Endpoint(url="https://api.github.com/repos/GuicedEE/{repo}/issues/{number}/comments",method="POST",
+    @Endpoint(url="https://api.github.com/repos/{organization}/{repo}/issues/{number}/comments",method="POST",
         options=@EndpointOptions(followRedirects=false,readTimeout=30000))
     private RestClient<byte[],String> comment;
 

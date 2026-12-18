@@ -24,10 +24,11 @@ record History(@com.google.inject.name.Named("factory-history") SqlClient pool) 
             CREATE TABLE IF NOT EXISTS factory_history (
                 event_id uuid primary key default gen_random_uuid(),
                 recorded_at timestamptz not null default clock_timestamp(),
-                run_id uuid not null, project integer not null, orchestrator text not null,
+                run_id uuid not null, organization text not null, project integer not null, orchestrator text not null,
                 issue text, revision text, agent text, role text, model text,
                 state text not null, detail jsonb not null
             );
+            ALTER TABLE factory_history ADD COLUMN IF NOT EXISTS organization text;
             CREATE UNIQUE INDEX IF NOT EXISTS factory_claim ON factory_history(issue,revision)
                 WHERE state='CLAIMED';
             CREATE INDEX IF NOT EXISTS factory_run ON factory_history(run_id,recorded_at)
@@ -38,16 +39,16 @@ record History(@com.google.inject.name.Named("factory-history") SqlClient pool) 
         var issue = run.issue();
         String key = issue == null ? null : issue.key();
         String name = agent == null ? null : agent.name();
-        var params = Tuple.of(run.id(),run.team.project(),run.team.name(),key,
+        var params = Tuple.of(run.id(),run.team.organization(),run.team.project(),run.team.name(),key,
             issue == null ? null : issue.revision(),name,agent == null ? null : agent.role().name(),
             agent == null ? null : agent.model().modelName(),state.name(),detail);
         return Uni.createFrom().completionStage(() -> pool.preparedQuery("""
-            INSERT INTO factory_history(run_id,project,orchestrator,issue,revision,agent,role,model,state,detail)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING
+            INSERT INTO factory_history(run_id,organization,project,orchestrator,issue,revision,agent,role,model,state,detail)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING
             """).execute(params).toCompletionStage()).map(rows -> rows.rowCount() > 0).invoke(inserted -> {
             if (inserted) LogManager.getLogger(History.class).info(
-                "project={} orchestrator={} issue={} run={} agent={} state={} {}",
-                run.team.project(),run.team.name(),key,run.id(),name,state,
+                "organization={} project={} orchestrator={} issue={} run={} agent={} state={} {}",
+                run.team.organization(),run.team.project(),run.team.name(),key,run.id(),name,state,
                 switch (state) {
                     case SCANNED, TESTING, COMMITTED, VERIFIED -> detail.encode();
                     case TESTED -> "exit="+detail.getInteger("exit");
