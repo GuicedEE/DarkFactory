@@ -14,6 +14,7 @@ The root package `za.co.gedmarc` contains the entry point, GuicedEE module, life
 | `execution` | CLI harnesses, subprocesses, logging and concurrency limits |
 | `delivery` | Workspace checks, edits, tests, commits and push verification |
 | `history` | PostgreSQL events, call traces, usage and costs |
+| `web` | Angular monitor, Web Awesome theme and local icons |
 
 ## Start
 
@@ -33,7 +34,7 @@ mvn -Pnative native:compile
 .\target\darkfactory.exe factory.example.json
 ```
 
-The example monitors GuicedEE project 13. Omit `--once` to keep the application running. Startup reconciles the configured projects once. Enter `refresh` in the console or send a local Vert.x event to `darkfactory.refresh` to pick up external edits. Enter `stop` to drain work and exit. No periodic queries or inbound listeners are used. Supply a private `factory.json` for the no-argument launch. Restart to load changes. GuicedEE controls console and file logging. Set `GUICEDEE_LOG_LEVEL=INFO` to see project, run, issue, agent and state. The application keeps prompts, responses and credentials out of progress messages.
+The example monitors GuicedEE project 13. Omit `--once` to keep the application running. Startup reconciles the configured projects once. Enter `refresh` in the console or send a local Vert.x event to `darkfactory.refresh` to pick up external edits. Enter `stop` to drain work and exit. Project refresh uses no periodic queries or GitHub webhooks. Supply a private `factory.json` for the no-argument launch. Restart to load changes. GuicedEE controls console and file logging. Set `GUICEDEE_LOG_LEVEL=INFO` to see project, run, issue, agent and state. The application keeps prompts, responses and credentials out of progress messages.
 
 ## Watch process output
 
@@ -147,3 +148,22 @@ Test failures, changed inputs, rejected pushes and remote mismatches produce a B
 ## Verify
 
 Set `FACTORY_TEST_DB` to a disposable PostgreSQL URI for `mvn verify`. The integration test uses real PostgreSQL and loopback Vert.x HTTP fixtures for GitHub pagination, dependencies, concurrent model requests, issue comments and project updates. It runs actual test processes and pushes to a temporary local Git remote, including rejection and failure scenarios. Without that setting the three database tests are skipped.
+
+## Web Awesome monitor
+
+Use the JWebMP Angular 2.0.3-SNAPSHOT containing SPI compiler support. Both JVM and native launches use GuicedEE SPI discovery. Generation is opt-in. With the database configured and the Java build complete, run from the repository root on Windows.
+
+```powershell
+$env:JWEBMP_PROCESS_ANGULAR_TS = 'true'
+java --module-path "target/classes;target/dependency" -m darkfactory/za.co.gedmarc.Main factory.example.json --once
+$env:JWEBMP_PROCESS_ANGULAR_TS = 'false'
+Push-Location webroot/webroot/darkfactory
+npm install --legacy-peer-deps
+npm run build-prod -- --delete-output-path=false
+Pop-Location
+./setup-junctions.ps1
+```
+
+The junctions expose the local UWE installation under `public` and `dist/jwebmp/browser`. Run the script again after rebuilding. Override `-InstallParts` for another location. On Unix link `webawesome` and `fontawesome` in both directories to the Web Awesome distribution and Font Awesome SVG directory respectively. Keep licensed assets outside Git. Angular may warn about external theme styles during CSS inlining. The browser loads them from the local links.
+
+Start the application without `--once` and open the configured HTTP port. The monitor currently shows the Web Awesome shell and Home navigation.

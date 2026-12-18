@@ -7,6 +7,7 @@ import za.co.gedmarc.delivery.Delivery;
 import za.co.gedmarc.history.History;
 import za.co.gedmarc.orchestration.Events;
 import za.co.gedmarc.orchestration.Factory;
+import za.co.gedmarc.web.*;
 
 import com.google.inject.*;
 import com.google.inject.name.Named;
@@ -20,7 +21,7 @@ import java.util.*;
 public final class FactoryModule extends AbstractModule
         implements IGuiceModule<FactoryModule>, IGuiceDiscovery<FactoryModule> {
     @Override public Collection<Class<?>> classes() {
-        return List.of(RestClients.class,Events.class);
+        return List.of(RestClients.class,Events.class,MonitorApplication.class,MonitorBoot.class,MonitorPage.class);
     }
 
     @Override protected void configure() {

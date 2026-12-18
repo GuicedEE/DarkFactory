@@ -1,6 +1,7 @@
 package za.co.gedmarc;
 
 import za.co.gedmarc.config.Config;
+import za.co.gedmarc.web.MonitorResources;
 
 import com.guicedee.client.IGuiceContext;
 import com.guicedee.guicedinjection.GuiceApplication;
@@ -15,6 +16,7 @@ public final class Main {
         if (args.length > 1 && !(args.length == 2 && args[1].equals("--once")))
             throw new IllegalArgumentException("Expected [config.json [--once]]");
         System.setProperty("GUICEDEE_DISCOVERY_MODE","spi");
+        MonitorResources.configureAssets();
         GuiceApplication.run(() -> {
             if (Main.class.getModule().isNamed()) IGuiceContext.registerModule(Main.class);
             else IGuiceContext.registerModule("darkfactory");

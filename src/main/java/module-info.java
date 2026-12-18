@@ -9,6 +9,11 @@ module darkfactory {
         requires org.apache.logging.log4j;
         requires tools.jackson.databind;
         requires com.guicedee.vertx;
+        requires com.jwebmp.core;
+        requires com.jwebmp.core.angular;
+        requires com.jwebmp.core.base.angular.client;
+        requires com.jwebmp.webawesome;
+        requires transitive com.jwebmp.webawesomepro;
 
         requires com.guicedee.guicedinjection;
         requires com.guicedee.rest.client;
@@ -25,5 +30,10 @@ module darkfactory {
         opens za.co.gedmarc.delivery to com.google.guice;
         opens za.co.gedmarc.history to com.google.guice;
         opens za.co.gedmarc.orchestration to com.google.guice, com.guicedee.vertx, com.guicedee.guicedinjection;
+        opens za.co.gedmarc.web to com.google.guice, com.guicedee.vertx, com.guicedee.guicedinjection,
+            com.jwebmp.core, com.jwebmp.core.angular, com.jwebmp.core.base.angular.client, tools.jackson.databind;
+        provides com.jwebmp.core.base.angular.services.AngularResourceProvider with za.co.gedmarc.web.MonitorResources;
+        provides com.jwebmp.core.services.IPageConfigurator with za.co.gedmarc.web.MonitorResources;
+        provides com.jwebmp.core.base.angular.client.services.TypescriptIndexPageConfigurator with za.co.gedmarc.web.MonitorResources;
         provides com.guicedee.nativeimage.GuiceNativeConfiguration with za.co.gedmarc.NativeConfig;
 }

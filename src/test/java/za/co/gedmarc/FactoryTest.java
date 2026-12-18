@@ -56,6 +56,16 @@ class FactoryTest {
 
     String example() throws Exception { return Files.readString(Path.of("factory.example.json")); }
 
+    @Test void monitorResourcesAreDiscoveredWithoutScanning() throws Exception {
+        var assets = com.jwebmp.core.base.angular.services.compiler.CompilerResource.find(null, "src/assets/**");
+        var icons = assets.stream().filter(asset -> asset.path().equals("src/assets/monitor-icons.js"))
+            .findFirst().orElseThrow();
+        try (var input = icons.open()) {
+            assertTrue(new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+                .contains("sharp-duotone-regular"));
+        }
+    }
+
     @Test void configuration() throws Exception {
         assertEquals(4,Config.parse(example()).orchestrators().getFirst().agents().size());
         assertThrows(tools.jackson.databind.exc.ValueInstantiationException.class,() -> Config.parse(example().replace("\"keyEnv\"", "\"endpoint\":\"http://example.org\",\"keyEnv\"")));
