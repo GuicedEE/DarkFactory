@@ -46,7 +46,7 @@ record Config(String databaseEnv, String githubTokenEnv, Harness harness, int ma
             required(command.getFirst());
         }
     }
-    record Orchestrator(String name, String organization, int project, Mode mode, String label, int concurrency,
+    record Orchestrator(String name, String organization, int project, Mode mode, Harness harness, String label, int concurrency,
                         boolean updateGitHub, Map<String,String> workspaces, Map<String,TestPlan> tests,
                         List<Agent> agents, Map<String,List<String>> files) {
         Orchestrator {
@@ -97,6 +97,11 @@ record Config(String databaseEnv, String githubTokenEnv, Harness harness, int ma
         }
 
         String projectPath() { return "/orgs/" + organization + "/projectsV2/" + project; }
+
+        Harness harnessFor(Agent agent, Harness factoryDefault) {
+            if (agent.harness() != null) return agent.harness();
+            return harness != null ? harness : factoryDefault;
+        }
     }
     Config {
         required(databaseEnv, githubTokenEnv);
@@ -104,7 +109,7 @@ record Config(String databaseEnv, String githubTokenEnv, Harness harness, int ma
         var owners = new HashMap<String,String>();
         for (var team : orchestrators) {
             for (var agent : team.agents()) {
-                Harness selected = agent.harness() == null ? harness : agent.harness();
+                Harness selected = team.harnessFor(agent,harness);
                 if (selected == null) {
                     if (agent.provider() != Models.Providers.Local) required(agent.keyEnv());
                 } else if (!selected.supports(agent.provider())) {
@@ -124,9 +129,6 @@ record Config(String databaseEnv, String githubTokenEnv, Harness harness, int ma
             orchestrators.stream().map(Orchestrator::name).distinct().count()!=orchestrators.size() ||
             orchestrators.stream().map(team -> team.projectPath().toLowerCase(Locale.ROOT)).distinct().count()!=orchestrators.size())
             throw new IllegalArgumentException("Check limits and unique project assignments");
-    }
-    Harness harnessFor(Agent agent) {
-        return agent.harness() == null ? harness : agent.harness();
     }
     static Config parse(String json) {
         return JsonMapper.builder().enable(tools.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)

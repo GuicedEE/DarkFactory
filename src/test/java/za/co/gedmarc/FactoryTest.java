@@ -65,6 +65,28 @@ class FactoryTest {
         }
     }
 
+    @Test void orchestratorHarnessPrecedence() throws Exception {
+        var json = new JsonObject(example());
+        var teams = json.getJsonArray("orchestrators");
+        var override = teams.getJsonObject(0).copy().put("name","other").put("project",14).put("harness","Freehand");
+        override.getJsonArray("agents").getJsonObject(0).put("harness","Codex");
+        teams.add(override);
+        var config = Config.parse(json.encode());
+        var first = config.orchestrators().getFirst();
+        var other = config.orchestrators().getLast();
+        assertEquals(Harness.Codex,first.harnessFor(first.agents().getLast(),config.harness()));
+        assertEquals(Harness.Freehand,other.harnessFor(other.agents().getLast(),config.harness()));
+        assertEquals(Harness.Codex,other.harnessFor(other.agents().getFirst(),config.harness()));
+        json.remove("harness");
+        var inherited = Config.parse(json.encode());
+        var rest = inherited.orchestrators().getFirst();
+        assertNull(rest.harnessFor(rest.agents().getFirst(),inherited.harness()));
+        for (String invalid : List.of("Claude","unknown")) {
+            override.put("harness",invalid);
+            assertThrows(tools.jackson.databind.DatabindException.class,() -> Config.parse(json.encode()));
+        }
+    }
+
     @Test void harnessSelection() throws Exception {
         var json = new JsonObject(example());
         var agents = json.getJsonArray("orchestrators").getJsonObject(0).getJsonArray("agents");
@@ -72,11 +94,11 @@ class FactoryTest {
         agents.getJsonObject(3).put("harness","Claude").put("model","Sonnet55").put("provider","Claude");
         var config = Config.parse(json.encode());
         var team = config.orchestrators().getFirst();
-        assertEquals(Harness.Codex,config.harnessFor(team.agents().getFirst()));
-        assertEquals(Harness.Freehand,config.harnessFor(team.agents().get(1)));
-        assertEquals(Harness.Claude,config.harnessFor(team.agents().getLast()));
+        assertEquals(Harness.Codex,team.harnessFor(team.agents().getFirst(),config.harness()));
+        assertEquals(Harness.Freehand,team.harnessFor(team.agents().get(1),config.harness()));
+        assertEquals(Harness.Claude,team.harnessFor(team.agents().getLast(),config.harness()));
         for (var agent : team.agents()) {
-            Harness harness = config.harnessFor(agent);
+            Harness harness = team.harnessFor(agent,config.harness());
             var direct = harness.command(agent,false);
             assertEquals(harness.getExecutableCLI(),direct.getFirst());
             assertTrue(direct.contains(agent.model().modelName()));

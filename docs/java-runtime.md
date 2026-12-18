@@ -30,7 +30,9 @@ Git and test output streams to the logger as lines arrive. Harness stdout report
 
 ## Run agents
 
-Set `"harness": "Codex"` at the top level of `factory.json` to use Codex for every agent. An individual agent's `harness` overrides the factory setting. Omit both settings for direct REST calls. Harness names are case-sensitive.
+Set `"harness": "Codex"` at the top level of `factory.json` for the factory default. Each orchestrator can set its own `harness`, and each agent can override its orchestrator. An omitted or null value inherits the next setting. If all three are unset, the agent uses direct REST. Harness names are case-sensitive.
+
+For example, set the factory to `Codex`, one orchestrator to `Freehand` and its reviewer to `Claude` with a Claude model. The other agents in that orchestrator use Freehand. Other orchestrators inherit Codex unless overridden. The resolved harness is validated against the agent's provider and recorded in the start event and model call.
 
 | Harness | Executable | Model provider |
 | --- | --- | --- |

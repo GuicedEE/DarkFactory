@@ -6,6 +6,7 @@
   "maxAgents": 8,
   "orchestrators": [{
     "name": "factory",
+    "harness": null,
     "organization": "GuicedEE",
     "project": 13,
     "mode": "MONITOR",
@@ -14,10 +15,10 @@
     "updateGitHub": false, "workspaces": {}, "files": {},
     "tests": {},
     "agents": [
-      {"name":"design","role":"ADVISOR","provider":"ChatGPT","keyEnv":"OPENAI_API_KEY","model":"Astra63","effort":"Light","instructions":"Identify the minimum change and its constraints."},
-      {"name":"tests","role":"ADVISOR","provider":"ChatGPT","keyEnv":"OPENAI_API_KEY","model":"Astra63","effort":"Light","instructions":"Identify regression cases and propose tests."},
-      {"name":"writer","role":"IMPLEMENTER","provider":"ChatGPT","keyEnv":"OPENAI_API_KEY","model":"Astra63","effort":"Light","instructions":"Implement the issue, using the advisors' findings."},
-      {"name":"review","role":"REVIEWER","provider":"ChatGPT","keyEnv":"OPENAI_API_KEY","model":"Astra63","effort":"Light","instructions":"Check the proposed changes against the issue, including edge cases. Reject incomplete or unsafe solutions."}
+      {"name":"design","harness":null,"role":"ADVISOR","provider":"ChatGPT","keyEnv":"OPENAI_API_KEY","model":"Astra63","effort":"Light","instructions":"Identify the minimum change and its constraints."},
+      {"name":"tests","harness":null,"role":"ADVISOR","provider":"ChatGPT","keyEnv":"OPENAI_API_KEY","model":"Astra63","effort":"Light","instructions":"Identify regression cases and propose tests."},
+      {"name":"writer","harness":null,"role":"IMPLEMENTER","provider":"ChatGPT","keyEnv":"OPENAI_API_KEY","model":"Astra63","effort":"Light","instructions":"Implement the issue, using the advisors' findings."},
+      {"name":"review","harness":null,"role":"REVIEWER","provider":"ChatGPT","keyEnv":"OPENAI_API_KEY","model":"Astra63","effort":"Light","instructions":"Check the proposed changes against the issue, including edge cases. Reject incomplete or unsafe solutions."}
     ]
   }]
 }
