@@ -1,0 +1,20 @@
+{
+  "databaseEnv": "DARK_FACTORY_DATABASE_URL",
+  "githubTokenEnv": "GITHUB_TOKEN",
+  "maxIssues": 4,
+  "maxAgents": 8,
+  "orchestrators": [{
+    "name": "factory",
+    "project": 13,
+    "mode": "MONITOR",
+    "label": "dark-factory",
+    "concurrency": 2,
+    "updateGitHub": false, "workspaces": {}, "files": {},
+    "agents": [
+      {"name":"design","role":"ADVISOR","provider":"Local","endpoint":"http://127.0.0.1:11434/v1/chat/completions","model":"qwen3-coder","instructions":"Identify the minimum change and its constraints."},
+      {"name":"tests","role":"ADVISOR","provider":"Local","endpoint":"http://127.0.0.1:11434/v1/chat/completions","model":"qwen3-coder","instructions":"Identify regression cases and propose tests."},
+      {"name":"writer","role":"IMPLEMENTER","provider":"Local","endpoint":"http://127.0.0.1:11434/v1/chat/completions","model":"qwen3-coder","instructions":"Implement the issue, using the advisors' findings."},
+      {"name":"review","role":"REVIEWER","provider":"Local","endpoint":"http://127.0.0.1:11434/v1/chat/completions","model":"qwen3-coder","instructions":"Check the proposed changes against the issue, including edge cases. Reject incomplete or unsafe solutions."}
+    ]
+  }]
+}

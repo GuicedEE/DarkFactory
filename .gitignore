@@ -1,3 +1,8 @@
 __pycache__/
 *.pyc
 .venv/
+
+# Dark Factory runtime
+target/
+/logs/
+/factory.json
