@@ -40,7 +40,7 @@ record History(@com.google.inject.name.Named("factory-history") SqlClient pool) 
         String name = agent == null ? null : agent.name();
         var params = Tuple.of(run.id(),run.team.project(),run.team.name(),key,
             issue == null ? null : issue.revision(),name,agent == null ? null : agent.role().name(),
-            agent == null ? null : agent.model(),state.name(),detail);
+            agent == null ? null : agent.model().modelName(),state.name(),detail);
         return Uni.createFrom().completionStage(() -> pool.preparedQuery("""
             INSERT INTO factory_history(run_id,project,orchestrator,issue,revision,agent,role,model,state,detail)
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING

@@ -9,11 +9,15 @@ record Config(String databaseEnv, String githubTokenEnv, int maxIssues,
     enum Mode { MONITOR, RUN }
     enum Role { ADVISOR, IMPLEMENTER, REVIEWER }
     record Agent(String name, Role role, Models.Providers provider, String endpoint, String keyEnv,
-                 String model, Models.Effort effort, String instructions) {
+                 Models model, Models.Effort effort, String instructions) {
         Agent {
-            required(name, model, instructions);
+            required(name, instructions);
+            if (model == null) model = Models.Astra63;
+            if (effort == null) effort = Models.Effort.Light;
             Objects.requireNonNull(role);
-            if (provider == null) provider = Models.Providers.ChatGPT;
+            if (provider == null) provider = model.provider();
+            if (provider != model.provider())
+                throw new IllegalArgumentException("Model " + model + " requires provider " + model.provider());
             if (provider != Models.Providers.Local) required(keyEnv);
             if (endpoint == null) endpoint = switch (provider) {
                 case ChatGPT -> RestClients.OPENAI + "/chat/completions";
@@ -91,6 +95,7 @@ record Config(String databaseEnv, String githubTokenEnv, int maxIssues,
     }
     static Config parse(String json) {
         return JsonMapper.builder().enable(tools.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .enable(tools.jackson.databind.cfg.EnumFeature.FAIL_ON_NUMBERS_FOR_ENUMS)
             .build().readValue(json, Config.class);
     }
     private static void required(String... values) {

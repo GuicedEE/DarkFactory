@@ -22,6 +22,7 @@ class FactoryTest {
     enum Case { SUCCESS, TEST_FAILURE, PUSH_REJECTED }
     @BeforeAll static void bootstrap() throws Exception {
         if (Environment.getSystemPropertyOrEnvironment("FACTORY_TEST_DB", "").isBlank()) return;
+        System.setProperty("FACTORY_FIXTURE_KEY", "fixture-only");
         var config = Config.parse(Files.readString(Path.of("factory.example.json"))
             .replace("DARK_FACTORY_DATABASE_URL","FACTORY_TEST_DB"));
         System.setProperty("GUICEDEE_DISCOVERY_MODE","spi");
@@ -32,15 +33,43 @@ class FactoryTest {
     }
 
     @AfterAll static void shutdown() {
-        if (Main.launch!=null) IGuiceContext.instance().destroy();
+        if (Main.launch!=null) {
+            System.clearProperty("FACTORY_FIXTURE_KEY");
+            IGuiceContext.instance().destroy();
+        }
     }
 
     String example() throws Exception { return Files.readString(Path.of("factory.example.json")); }
 
     @Test void configuration() throws Exception {
         assertEquals(4,Config.parse(example()).orchestrators().getFirst().agents().size());
-        assertThrows(tools.jackson.databind.exc.ValueInstantiationException.class,() -> Config.parse(example().replace("127.0.0.1","example.org")));
+        assertThrows(tools.jackson.databind.exc.ValueInstantiationException.class,() -> Config.parse(example().replace("\"keyEnv\"", "\"endpoint\":\"http://example.org\",\"keyEnv\"")));
         assertThrows(tools.jackson.databind.exc.ValueInstantiationException.class,() -> Config.parse(example().replace("IMPLEMENTER","ADVISOR")));
+    }
+
+    @Test void approvedModels() throws Exception {
+        var json = example();
+        for (var agent : Config.parse(json).orchestrators().getFirst().agents()) {
+            assertEquals(Models.Astra63, agent.model());
+            assertEquals(Models.Effort.Light, agent.effort());
+            assertEquals(Models.Providers.ChatGPT, agent.provider());
+        }
+        var defaults = json.replace("\"provider\":\"ChatGPT\",","").replace("\"model\":\"Astra63\",\"effort\":\"Light\",","");
+        assertEquals(Config.parse(json), Config.parse(defaults));
+        for (var model : Models.values()) {
+            for (var effort : Models.Effort.values()) {
+                var config = Config.parse(json.replace("ChatGPT",model.provider().name())
+                    .replace("Astra63",model.name()).replace("Light",effort.name()));
+                var agent = config.orchestrators().getFirst().agents().getFirst();
+                assertEquals(model,agent.model());
+                assertEquals(effort,agent.effort());
+                assertFalse(agent.model().modelName().isBlank());
+            }
+        }
+        assertThrows(tools.jackson.databind.DatabindException.class, () -> Config.parse(json.replace("Astra63", "unapproved-model")));
+        assertThrows(tools.jackson.databind.DatabindException.class, () -> Config.parse(json.replace("Light", "Low")));
+        assertThrows(tools.jackson.databind.DatabindException.class, () -> Config.parse(json.replace("\"Astra63\"", "1")));
+        assertThrows(tools.jackson.databind.exc.ValueInstantiationException.class, () -> Config.parse(json.replace("ChatGPT", "Local")));
     }
 
     @Test void scope() {
@@ -153,6 +182,8 @@ class FactoryTest {
                     else if (path.equals("/v1/chat/completions")) {
                         calls.incrementAndGet();
                         var payload = new JsonObject(body.toString());
+                        assertEquals("gpt-6.3-astra", payload.getString("model"));
+                        assertEquals("light", payload.getString("reasoning_effort"));
                         var messages = payload.getJsonArray("messages");
                         var task = new JsonObject(messages.getJsonObject(1).getString("content"));
                         JsonObject answer;
@@ -180,7 +211,10 @@ class FactoryTest {
             }));
         setup(scenario).chain(() -> Uni.createFrom().completionStage(() -> server.listen(0,"127.0.0.1").toCompletionStage())).chain(started -> {
             String root = "http://127.0.0.1:"+server.actualPort();
-            var json = new JsonObject(template.replace("http://127.0.0.1:11434",root));
+            var json = new JsonObject(template);
+            for (var agent : json.getJsonArray("orchestrators").getJsonObject(0).getJsonArray("agents")) {
+                ((JsonObject)agent).put("endpoint", root + "/v1/chat/completions").put("keyEnv","FACTORY_FIXTURE_KEY");
+            }
             var scope = new JsonObject();
             for (int i=1;i<=3;i++) {
                 if (!success && i==2) continue;

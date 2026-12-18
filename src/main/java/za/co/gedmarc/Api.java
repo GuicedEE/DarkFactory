@@ -162,7 +162,7 @@ final class Api {
             if (key == null || key.isBlank())
                 throw new IllegalArgumentException("Missing API key setting " + agent.keyEnv());
         }
-        var payload = new JsonObject().put("model",agent.model());
+        var payload = new JsonObject().put("model",agent.model().modelName());
         if (agent.provider()==Models.Providers.Claude) {
             payload.put("system",system).put("max_tokens",8192).put("messages",new JsonArray().add(user));
             return request(agent.endpoint(),key,payload).map(message -> {
@@ -171,7 +171,7 @@ final class Api {
                 return new JsonObject(reply.getJsonArray("content").getJsonObject(0).getString("text"));
             });
         }
-        if (agent.effort()!=null) payload.put("reasoning_effort",agent.effort().name().toLowerCase(Locale.ROOT));
+        payload.put("reasoning_effort",agent.effort().name().toLowerCase(Locale.ROOT));
         payload.put("messages",new JsonArray().add(new JsonObject().put("role","system").put("content",system)).add(user))
             .put("response_format",new JsonObject().put("type","json_object"));
         return request(agent.endpoint(),key,payload).map(message -> {

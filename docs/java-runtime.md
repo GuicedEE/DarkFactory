@@ -50,15 +50,26 @@ Every agent uses the same existing checkout and current branch. Assign disjoint 
 
 The team picks up open, unarchived Ready issues with the configured label and scope when all native blockers are Done and closed as completed. The issue and scoped source content go to the configured model endpoints. Protect access to those endpoints and PostgreSQL, which stores generated code, review feedback and test output.
 
-Each agent specifies a name, role, model ID and instructions. Use the exact model ID served by the endpoint. Provider options are
+Each agent specifies a name, role and instructions. Use the exact Java enum names for `model`, `provider` and `effort`. Omitting the model and effort selects `Astra63` and `Light`. The provider follows the selected model. A conflicting provider or unknown enum value fails configuration loading.
+
+| Model | Provider | Full model name sent to the endpoint |
+| --- | --- | --- |
+| Astra63 | ChatGPT | gpt-6.3-astra |
+| Sol62 | ChatGPT | gpt-6.2-sol |
+| Terra62 | ChatGPT | gpt-6.2-terra |
+| Claude55 | Claude | claude-opus-5-5 |
+| Sonnet55 | Claude | claude-sonnet-5-5 |
+| Local | Local | local |
+
+The example reads `OPENAI_API_KEY` when an agent runs. Monitor mode does not call a model.
 
 | provider | Default endpoint | Credentials |
 | --- | --- | --- |
 | Local | http://localhost:8080/v1/chat/completions | Optional keyEnv |
-| ChatGPT (default) | https://api.openai.com/v1/chat/completions | keyEnv names a bearer token variable |
+| ChatGPT | https://api.openai.com/v1/chat/completions | keyEnv names a bearer token variable |
 | Claude | https://api.anthropic.com/v1/messages | keyEnv names an API key variable |
 
-An explicit `endpoint` overrides the full URL. Remove the sample local URL when switching to a hosted provider. Use HTTPS outside loopback. For compatible chat models, `effort` accepts Low, Medium or High. Local endpoints must support JSON object output and non-streaming chat completions.
+An explicit `endpoint` overrides the full URL. Use HTTPS outside loopback. The `effort` options are `Light`, `Medium` and `High`. Chat completions receive the lowercase value as `reasoning_effort`. Local endpoints must support JSON object output and non-streaming chat completions.
 
 Advisors run together, one implementer uses their advice, and reviewers examine the resulting files concurrently. After every reviewer approves, the application writes the files and runs the test command. `maxIssues` and `maxAgents` apply across the process, with `concurrency` limiting issues per project. Each completion immediately releases capacity to queued work. PostgreSQL deduplicates claims by issue and GitHub updated_at across processes and restarts. A failed or interrupted claim remains recorded. Investigate the run before updating the issue to trigger a new revision.
 

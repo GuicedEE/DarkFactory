@@ -12,10 +12,10 @@
     "updateGitHub": false, "workspaces": {}, "files": {},
     "tests": {"GuicedEE/DarkFactory":{"command":["cmd.exe","/d","/c","mvn","-B","verify"],"timeoutSeconds":900}},
     "agents": [
-      {"name":"design","role":"ADVISOR","provider":"Local","endpoint":"http://127.0.0.1:11434/v1/chat/completions","model":"qwen3-coder","instructions":"Identify the minimum change and its constraints."},
-      {"name":"tests","role":"ADVISOR","provider":"Local","endpoint":"http://127.0.0.1:11434/v1/chat/completions","model":"qwen3-coder","instructions":"Identify regression cases and propose tests."},
-      {"name":"writer","role":"IMPLEMENTER","provider":"Local","endpoint":"http://127.0.0.1:11434/v1/chat/completions","model":"qwen3-coder","instructions":"Implement the issue, using the advisors' findings."},
-      {"name":"review","role":"REVIEWER","provider":"Local","endpoint":"http://127.0.0.1:11434/v1/chat/completions","model":"qwen3-coder","instructions":"Check the proposed changes against the issue, including edge cases. Reject incomplete or unsafe solutions."}
+      {"name":"design","role":"ADVISOR","provider":"ChatGPT","keyEnv":"OPENAI_API_KEY","model":"Astra63","effort":"Light","instructions":"Identify the minimum change and its constraints."},
+      {"name":"tests","role":"ADVISOR","provider":"ChatGPT","keyEnv":"OPENAI_API_KEY","model":"Astra63","effort":"Light","instructions":"Identify regression cases and propose tests."},
+      {"name":"writer","role":"IMPLEMENTER","provider":"ChatGPT","keyEnv":"OPENAI_API_KEY","model":"Astra63","effort":"Light","instructions":"Implement the issue, using the advisors' findings."},
+      {"name":"review","role":"REVIEWER","provider":"ChatGPT","keyEnv":"OPENAI_API_KEY","model":"Astra63","effort":"Light","instructions":"Check the proposed changes against the issue, including edge cases. Reject incomplete or unsafe solutions."}
     ]
   }]
 }

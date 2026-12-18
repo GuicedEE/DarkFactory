@@ -2,20 +2,25 @@ package za.co.gedmarc;
 
 public enum Models
 {
-		Astra63(Providers.ChatGPT),
-		Sol62(Providers.ChatGPT),
-		Terra62(Providers.ChatGPT),
-		Claude55(Providers.Claude),
-		Sonnet55(Providers.Claude),
-		Local(Providers.Local)
+		Astra63(Providers.ChatGPT, "gpt-6.3-astra"),
+		Sol62(Providers.ChatGPT, "gpt-6.2-sol"),
+		Terra62(Providers.ChatGPT, "gpt-6.2-terra"),
+		Claude55(Providers.Claude, "claude-opus-5-5"),
+		Sonnet55(Providers.Claude, "claude-sonnet-5-5"),
+		Local(Providers.Local, "local")
 		;
 
-		Models(Providers provider)
+		Models(Providers provider, String modelName)
 		{
 				this.provider = provider;
+				this.modelName = modelName;
 		}
 
 		private final Providers provider;
+		private final String modelName;
+
+		public Providers provider() { return provider; }
+		public String modelName() { return modelName; }
 
 		public enum Providers
 		{
@@ -26,7 +31,7 @@ public enum Models
 
 		public enum Effort
 		{
-				Low,
+				Light,
 				Medium,
 				High
 		}
