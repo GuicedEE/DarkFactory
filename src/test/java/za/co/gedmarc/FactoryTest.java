@@ -6,6 +6,7 @@ import io.smallrye.mutiny.Uni;
 import org.junit.jupiter.api.extension.ExtendWith;
 import io.vertx.core.json.*;
 import com.guicedee.client.IGuiceContext;
+import com.guicedee.client.Environment;
 import com.guicedee.guicedinjection.GuiceApplication;
 
 import java.nio.file.*;
@@ -13,7 +14,6 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 import org.junit.jupiter.api.*;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import static org.junit.jupiter.api.Assertions.*;
 
 @ExtendWith(VertxExtension.class)
@@ -21,7 +21,7 @@ class FactoryTest {
     @org.junit.jupiter.api.io.TempDir Path directory;
     enum Case { SUCCESS, TEST_FAILURE, PUSH_REJECTED }
     @BeforeAll static void bootstrap() throws Exception {
-        if (System.getenv("FACTORY_TEST_DB")==null) return;
+        if (Environment.getSystemPropertyOrEnvironment("FACTORY_TEST_DB", "").isBlank()) return;
         var config = Config.parse(Files.readString(Path.of("factory.example.json"))
             .replace("DARK_FACTORY_DATABASE_URL","FACTORY_TEST_DB"));
         System.setProperty("GUICEDEE_DISCOVERY_MODE","spi");
@@ -95,22 +95,23 @@ class FactoryTest {
             .put("fields",new JsonArray("[{\"name\":\"Status\",\"value\":{\"name\":{\"raw\":\"Ready\"}}}]"));
     }
 
-    @Test @EnabledIfEnvironmentVariable(named="FACTORY_TEST_DB",matches=".+")
+    @Test
     void concurrentRunsAndReplay(Vertx vertx, VertxTestContext test) throws Exception {
         exercise(vertx,test,Case.SUCCESS);
     }
 
-    @Test @EnabledIfEnvironmentVariable(named="FACTORY_TEST_DB",matches=".+")
+    @Test
     void failedTestsBlock(Vertx vertx, VertxTestContext test) throws Exception {
         exercise(vertx,test,Case.TEST_FAILURE);
     }
 
-    @Test @EnabledIfEnvironmentVariable(named="FACTORY_TEST_DB",matches=".+")
+    @Test
     void rejectedPushBlocks(Vertx vertx, VertxTestContext test) throws Exception {
         exercise(vertx,test,Case.PUSH_REJECTED);
     }
 
     private void exercise(Vertx vertx, VertxTestContext test, Case scenario) throws Exception {
+        Assumptions.assumeTrue(Main.launch != null, "FACTORY_TEST_DB is required for integration tests");
         boolean success = scenario == Case.SUCCESS;
         String template = example();
         String revision = UUID.randomUUID().toString();
@@ -185,7 +186,7 @@ class FactoryTest {
                 if (!success && i==2) continue;
                 scope.put("GuicedEE/DarkFactory#"+i,new JsonArray().add(i+".txt"));
             }
-            var command = new JsonArray().add(Path.of(System.getProperty("java.home"),"bin","java").toString()).add("Verify.java");
+            var command = new JsonArray().add(Path.of(Environment.getSystemPropertyOrEnvironment("java.home"),"bin","java").toString()).add("Verify.java");
             if (scenario==Case.TEST_FAILURE) command.add("fail");
             var plan = new JsonObject().put("command",command).put("timeoutSeconds",20);
             json.getJsonArray("orchestrators").getJsonObject(0).put("mode","RUN").put("updateGitHub",true)

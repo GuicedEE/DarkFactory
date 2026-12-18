@@ -2,6 +2,7 @@ package za.co.gedmarc;
 
 import com.google.inject.*;
 import com.google.inject.name.Named;
+import com.guicedee.client.Environment;
 import com.guicedee.client.services.IGuiceDiscovery;
 import com.guicedee.client.services.lifecycle.IGuiceModule;
 import com.guicedee.persistence.implementations.postgres.PostgresConnectionBaseInfo;
@@ -28,12 +29,15 @@ public final class FactoryModule extends AbstractModule
     SqlClient database(Config settings) {
         var postgres = new PostgresConnectionBaseInfo();
         postgres.setPersistenceUnitName("factory-history");
-        postgres.setUrl(Config.env(settings.databaseEnv()));
+        String url = Environment.getSystemPropertyOrEnvironment(settings.databaseEnv());
+        if (url == null || url.isBlank())
+            throw new IllegalArgumentException("Missing database URL setting " + settings.databaseEnv());
+        postgres.setUrl(url);
         return Objects.requireNonNull(postgres.toPooledDatasource(),"PostgreSQL datasource unavailable");
     }
 
     @Provides @Singleton
     Api api(RestClients rest, Config settings) {
-        return new Api(rest,"https://api.github.com",System.getenv(settings.githubTokenEnv()));
+        return new Api(rest,"https://api.github.com",Environment.getSystemPropertyOrEnvironment(settings.githubTokenEnv()));
     }
 }

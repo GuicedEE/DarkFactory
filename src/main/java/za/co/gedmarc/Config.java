@@ -93,11 +93,6 @@ record Config(String databaseEnv, String githubTokenEnv, int maxIssues,
         return JsonMapper.builder().enable(tools.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
             .build().readValue(json, Config.class);
     }
-    static String env(String name) {
-        String value = System.getenv(name);
-        if (value == null || value.isBlank()) throw new IllegalArgumentException("Missing environment variable " + name);
-        return value;
-    }
     private static void required(String... values) {
         for (String value : values)
             if (value == null || value.isBlank()) throw new IllegalArgumentException("Missing configuration value");

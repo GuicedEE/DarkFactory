@@ -4,7 +4,7 @@ The Java 25 entry point uses `GuiceApplication.run`. GuicedEE discovers the fact
 
 ## Start
 
-Use an existing PostgreSQL database with permission to create tables and indexes. Set `DARK_FACTORY_DATABASE_URL` to a PostgreSQL URI in the process environment. Supply `GITHUB_TOKEN` for private projects or authenticated rate limits. The application reads Projects and Issues. RUN teams with `updateGitHub` enabled also need write access to those resources. Anonymous requests are suitable for a single public scan. Each scan needs at least two REST calls per project.
+Use an existing PostgreSQL database with permission to create tables and indexes. GuicedEE `Environment` resolves the names configured by `databaseEnv`, `githubTokenEnv` and `keyEnv` from JVM system properties or environment variables. Set `DARK_FACTORY_DATABASE_URL` to a PostgreSQL URI. Supply `GITHUB_TOKEN` for private projects or authenticated rate limits. The application reads Projects and Issues. RUN teams with `updateGitHub` enabled also need write access to those resources. Anonymous requests are suitable for a single public scan. Each scan needs at least two REST calls per project.
 
 From the repository root on Windows, run
 
@@ -75,4 +75,4 @@ Test failures, changed inputs, rejected pushes and remote mismatches produce a B
 
 ## Verify
 
-Set `FACTORY_TEST_DB` to a disposable PostgreSQL URI for `mvn verify`. The integration test uses real PostgreSQL and loopback Vert.x HTTP fixtures for GitHub pagination, dependencies, concurrent model requests, issue comments and project updates. It runs actual test processes and pushes to a temporary local Git remote, including rejection and failure scenarios. Without that variable the database test is skipped.
+Set `FACTORY_TEST_DB` to a disposable PostgreSQL URI for `mvn verify`. The integration test uses real PostgreSQL and loopback Vert.x HTTP fixtures for GitHub pagination, dependencies, concurrent model requests, issue comments and project updates. It runs actual test processes and pushes to a temporary local Git remote, including rejection and failure scenarios. Without that setting the three database tests are skipped.
