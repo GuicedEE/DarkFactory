@@ -4,11 +4,15 @@ import com.google.inject.Inject;
 import com.guicedee.client.IGuiceContext;
 import com.guicedee.client.services.lifecycle.*;
 import io.smallrye.mutiny.Uni;
-import io.smallrye.mutiny.infrastructure.Infrastructure;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.logging.log4j.LogManager;
 import java.util.List;
 
 public final class Application implements IGuicePostStartup<Application>, IGuicePreDestroy<Application> {
+    // GuicedEE loads pre-destroy providers without injection, including during startup rollback.
+    private static final AtomicReference<Application> running = new AtomicReference<>();
+
     @Inject Factory factory;
     @Inject Events events;
     @Inject History history;
@@ -17,31 +21,26 @@ public final class Application implements IGuicePostStartup<Application>, IGuice
     @Override public Integer sortOrder() { return 1000; }
 
     @Override public List<Uni<Boolean>> postLoad() {
+        running.set(this);
         return List.of(history.initialize().replaceWith(true));
     }
 
     void run() {
         (launch.once() ? factory.reconcile() : events.start())
-            .eventually(history::close)
-            .subscribe().with(done -> shutdown(false),failure -> {
-                LogManager.getLogger(Application.class).error("Factory failed ({})",failure.getClass().getSimpleName());
-                shutdown(true);
-            });
+            .onFailure().invoke(failure -> LogManager.getLogger(Application.class)
+                .error("Factory failed ({})",failure.getClass().getSimpleName()))
+            // GuicedEE closes Vert.x during destruction. Signal it off the event loop.
+            .emitOn(ForkJoinPool.commonPool())
+            .subscribe().with(done -> IGuiceContext.instance().destroy(),
+                              failure -> IGuiceContext.instance().destroy());
     }
 
     @Override public void onDestroy() {
-        if (events != null) events.stop();
-    }
-
-    private void shutdown(boolean failed) {
-        Thread.ofPlatform().daemon(false).name("factory-shutdown").start(() -> {
-            try { IGuiceContext.instance().destroy(); }
-            finally {
-                Infrastructure.getDefaultWorkerPool().shutdownNow();
-                if (Infrastructure.getDefaultExecutor() instanceof java.util.concurrent.ExecutorService workers)
-                    workers.shutdown();
-                if (failed) System.exit(1);
-            }
-        });
+        Application app = running.getAndSet(null);
+        if (app == null) return;
+        app.events.stop();
+        app.history.close().subscribe().with(
+            done -> LogManager.getLogger(Application.class).info("Factory history closed"),
+            error -> LogManager.getLogger(Application.class).error("Factory history close failed", error));
     }
 }
