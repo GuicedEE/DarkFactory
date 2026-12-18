@@ -91,11 +91,25 @@ class FactoryTest {
         assertThrows(Delivery.Blocked.class, () -> Harness.Codex.response(new Commands.Result(1,"")));
     }
 
+    @Test void processLogging() {
+        var answer = new JsonObject().put("advice","private response").encode();
+        var item = new JsonObject().put("type","agent_message").put("text",answer);
+        String codex = new JsonObject().put("type","item.completed").put("item",item).encode();
+        String claude = new JsonObject().put("type","result").put("result",answer).encode();
+        assertEquals("item.completed agent_message",ProcessOutput.event(codex));
+        assertEquals("result",ProcessOutput.event(claude));
+        assertEquals(answer,Harness.Codex.response(new Commands.Result(0,codex)).encode());
+        assertEquals(answer,Harness.Claude.response(new Commands.Result(0,claude)).encode());
+        String log = ProcessOutput.redact("https://user:secret@github.com/repo token=sensitive Bearer abc key-value",
+            List.of("key-value"));
+        assertFalse(log.contains("secret") || log.contains("sensitive") || log.contains("abc") || log.contains("key-value"));
+    }
+
     @Test void harnessStdin(VertxTestContext test) throws Exception {
         var prompt = new JsonObject().put("advice","quotes ' $HOME & spaces").encode();
         Files.writeString(directory.resolve("marker.txt"),"checkout:");
         var command = Harness.launch(java.io.File.separatorChar=='\\',List.of("cat","marker.txt","-"));
-        Commands.run(directory,command,30,false,prompt,Map.of()).subscribe().with(
+        Commands.run(directory,command,30,false,prompt,Map.of(),"stdin-test").subscribe().with(
             result -> test.verify(() -> {
                 assertEquals(0,result.exit());
                 assertEquals("checkout:"+prompt,result.output());
@@ -150,6 +164,8 @@ class FactoryTest {
                     import java.nio.file.*;
                     class Verify {
                         public static void main(String[] args) throws Exception {
+                            System.out.println("verification stdout");
+                            System.err.println("verification stderr");
                             if (args.length > 0 || !(Files.readString(Path.of("1.txt")).equals("changed") ||
                                 Files.readString(Path.of("2.txt")).equals("changed"))) throw new AssertionError();
                         }

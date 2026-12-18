@@ -2,6 +2,8 @@ package za.co.gedmarc;
 
 import io.smallrye.mutiny.Uni;
 import io.smallrye.mutiny.infrastructure.Infrastructure;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -12,7 +14,7 @@ import java.util.concurrent.Callable;
 /** Exit notifications resume the pipeline. Process creation and file I/O stay off the event loop. */
 final class Commands {
     record Result(int exit, String output) {}
-    private record Child(Process process, Path log) {}
+    private static final Logger log = LogManager.getLogger(Commands.class);
 
     static <T> Uni<T> io(Callable<T> action) {
         return Uni.createFrom().<T>item(() -> {
@@ -23,15 +25,16 @@ final class Commands {
     }
 
     static Uni<Result> run(Path root, List<String> argv, int seconds, boolean test) {
-        return run(root,argv,seconds,test,null,Map.of());
+        return run(root,argv,seconds,test,null,Map.of(),"");
     }
 
-    static Uni<Result> run(Path root, List<String> argv, int seconds, boolean test, String prompt, Map<String,String> credentials) {
+    static Uni<Result> run(Path root, List<String> argv, int seconds, boolean test, String prompt,
+                           Map<String,String> credentials, String context) {
+        boolean harness = prompt != null;
+        String command = argv.getFirst().equals("git") ? "git "+argv.get(1) : Path.of(argv.getFirst()).getFileName().toString();
+        String label = context.isEmpty() ? command : context+" command="+command;
         return io(() -> {
-            Path log = Files.createTempFile("darkfactory-", ".log");
-            var builder = new ProcessBuilder(argv).directory(root.toFile())
-                .redirectErrorStream(prompt == null).redirectOutput(log.toFile());
-            if (prompt != null) builder.redirectError(ProcessBuilder.Redirect.DISCARD);
+            var builder = new ProcessBuilder(argv).directory(root.toFile());
             var env = builder.environment();
             env.keySet().removeIf(name -> name.toUpperCase(Locale.ROOT).startsWith("GIT_"));
             env.put("GIT_TERMINAL_PROMPT","0");
@@ -46,30 +49,40 @@ final class Commands {
                 if (!credentials.isEmpty() && argv.getFirst().equals("wsl.exe"))
                     env.put("WSLENV",String.join(":",credentials.keySet()));
             }
-            try {
-                return new Child(builder.start(),log);
-            } catch (IOException e) {
-                Files.deleteIfExists(log);
-                throw e;
-            }
-        }).chain(child -> io(() -> {
-                try (var stdin = child.process().getOutputStream()) {
-                    if (prompt != null) stdin.write(prompt.getBytes(StandardCharsets.UTF_8));
+            return builder.start();
+        }).onFailure().invoke(error -> log.error("Could not start {} in {} ({})",label,root,error.getClass().getSimpleName()))
+          .chain(process -> {
+            String tag = "pid="+process.pid()+" "+label;
+            log.info("{} started in {}",tag,root);
+            var stdout = io(() -> ProcessOutput.read(process.getInputStream(),tag,false,prompt,credentials.values()));
+            var stderr = io(() -> ProcessOutput.read(process.getErrorStream(),tag,true,prompt,credentials.values()));
+            var stdin = io(() -> {
+                try (var input = process.getOutputStream()) {
+                    if (harness) input.write(prompt.getBytes(StandardCharsets.UTF_8));
                 }
-                return child.process();
-            }).chain(process -> Uni.createFrom().completionStage(process::onExit))
-            .ifNoItem().after(Duration.ofSeconds(seconds)).fail()
-            .onFailure().invoke(error -> terminate(child.process()))
-            .onCancellation().invoke(() -> terminate(child.process()))
-            .chain(done -> io(() -> {
-                try (var input = Files.newInputStream(child.log())) {
-                    long size = Files.size(child.log());
-                    int limit = prompt == null ? 65536 : 8 * 1024 * 1024;
-                    if (size > limit && prompt != null) throw new IOException("Harness output too large");
-                    if (size > limit) input.skipNBytes(size-limit);
-                    return new Result(done.exitValue(),new String(input.readNBytes(limit), StandardCharsets.UTF_8));
-                }
-            })).eventually(() -> io(() -> { Files.deleteIfExists(child.log()); return null; })));
+                return true;
+            });
+            var exit = Uni.createFrom().completionStage(process::onExit);
+            return Uni.combine().all().unis(stdout,stderr,stdin,exit).asTuple()
+                .ifNoItem().after(Duration.ofSeconds(seconds)).fail()
+                .onFailure().invoke(error -> {
+                    log.error("{} failed ({})",tag,error.getClass().getSimpleName());
+                    terminate(process);
+                })
+                .onCancellation().invoke(() -> {
+                    log.warn("{} cancelled",tag);
+                    terminate(process);
+                })
+                .map(results -> {
+                    int code = process.exitValue();
+                    if (code == 0) log.info("{} exit=0",tag);
+                    else log.warn("{} exit={}",tag,code);
+                    String output = results.getItem1();
+                    if (!harness && (test || code != 0) && !results.getItem2().isEmpty())
+                        output += "\n" + results.getItem2();
+                    return new Result(code,output);
+                });
+        });
     }
 
     private static void terminate(Process process) {

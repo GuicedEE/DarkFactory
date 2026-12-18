@@ -49,9 +49,9 @@ public enum Harness
             case High -> "high";
         };
         return launch(windows,switch (this) {
-            case Codex -> List.of(getExecutableCLI(),"exec","--ephemeral","--sandbox","read-only",
+            case Codex -> List.of(getExecutableCLI(),"exec","--json","--ephemeral","--sandbox","read-only",
                 "--model",model,"-c","model_reasoning_effort="+effort,"-");
-            case Claude -> List.of(getExecutableCLI(),"--print","--output-format","text","--tools=",
+            case Claude -> List.of(getExecutableCLI(),"--print","--verbose","--output-format","stream-json","--tools=",
                 "--no-session-persistence","--model",model,"--effort",effort);
             case Freehand -> List.of(getExecutableCLI(),"--provider",
                 agent.provider()==Models.Providers.Claude ? "anthropic" : "openai-responses",
@@ -59,21 +59,39 @@ public enum Harness
         });
     }
 
-    Uni<JsonObject> invoke(Path root, Config.Agent agent, String prompt) {
+    Uni<JsonObject> invoke(Path root, UUID runId, Config.Agent agent, String prompt) {
         String key = agent.keyEnv()==null ? null : Environment.getSystemPropertyOrEnvironment(agent.keyEnv());
         String variable = agent.provider()==Models.Providers.Claude ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY";
         Map<String,String> credentials = key == null || key.isBlank() ? Map.of() : Map.of(variable,key);
-        return Commands.run(root,command(agent,File.separatorChar=='\\'),1800,false,prompt,credentials)
+        return Commands.run(root,command(agent,File.separatorChar=='\\'),1800,false,prompt,credentials,
+                "run="+runId+" agent="+agent.name()+" harness="+name())
             .map(this::response);
     }
 
     JsonObject response(Commands.Result result) {
         if (result.exit()!=0) throw new Delivery.Blocked(name()+" exited "+result.exit());
-        if (this != Freehand) return new JsonObject(result.output().strip());
-        var event = result.output().lines().filter(line -> line.startsWith("{"))
-            .map(JsonObject::new).filter(row -> "result".equals(row.getString("type")))
-            .reduce((first,last) -> last).orElseThrow(() -> new Delivery.Blocked("Missing Freehand result"));
-        if (!"done".equals(event.getString("status"))) throw new Delivery.Blocked("Freehand did not complete");
-        return new JsonObject(event.getString("summary"));
+        String answer = null;
+        for (var line : result.output().lines().toList()) {
+            if (!line.startsWith("{")) continue;
+            var event = new JsonObject(line);
+            String type = event.getString("type");
+            if (this == Codex) {
+                if ("turn.failed".equals(type)) throw new Delivery.Blocked("Codex turn failed");
+                if ("item.completed".equals(type)) {
+                    var item = event.getJsonObject("item");
+                    if ("agent_message".equals(item.getString("type"))) answer = item.getString("text");
+                }
+            } else if ("result".equals(type)) {
+                if (this == Claude) {
+                    if (event.getBoolean("is_error",false)) throw new Delivery.Blocked("Claude failed");
+                    answer = event.getString("result");
+                } else {
+                    if (!"done".equals(event.getString("status"))) throw new Delivery.Blocked("Freehand did not complete");
+                    answer = event.getString("summary");
+                }
+            }
+        }
+        if (answer == null) throw new Delivery.Blocked("Missing "+name()+" result");
+        return new JsonObject(answer);
     }
 }

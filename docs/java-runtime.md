@@ -22,6 +22,12 @@ mvn -Pnative native:compile
 
 The example monitors GuicedEE project 13. Omit `--once` to keep the application running. Startup reconciles the configured projects once. Enter `refresh` in the console or send a local Vert.x event to `darkfactory.refresh` to pick up external edits. Enter `stop` to drain work and exit. No periodic queries or inbound listeners are used. Supply a private `factory.json` for the no-argument launch. Restart to load changes. GuicedEE controls console and file logging. Set `GUICEDEE_LOG_LEVEL=INFO` to see project, run, issue, agent and state. The application keeps prompts, responses and credentials out of progress messages.
 
+## Watch process output
+
+GuicedEE logs process starts, working directories, stdout, stderr and exit codes. Follow the PID to separate concurrent processes. Test lines include the run and issue. Harness lines include the run, agent and harness. Console `refresh` and `stop` commands are logged when received.
+
+Git and test output streams to the logger as lines arrive. Harness stdout reports structured event names and item types so generated files and prompts stay out of progress logs. Harness stderr carries diagnostics. Output lines are capped at 8,192 characters for logging. The logger masks provider keys passed to the harness and common credential patterns. Avoid printing sensitive data from custom commands.
+
 ## Run agents
 
 Set `"harness": "Codex"` at the top level of `factory.json` to use Codex for every agent. An individual agent's `harness` overrides the factory setting. Omit both settings for direct REST calls. Harness names are case-sensitive.

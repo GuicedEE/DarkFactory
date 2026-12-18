@@ -111,7 +111,8 @@ final class Delivery {
     private Uni<Void> test(Run run, Path root, Config.TestPlan plan, JsonObject report) {
         report.put("tests",new JsonArray(plan.command()));
         return history.recordEvent(run,null,TESTING,report)
-            .chain(() -> Commands.run(root,plan.command(),plan.timeoutSeconds(),true))
+            .chain(() -> Commands.run(root,plan.command(),plan.timeoutSeconds(),true,null,Map.of(),
+                "run="+run.id()+" issue="+run.issue().key()+" test"))
             .chain(result -> {
                 report.put("exit",result.exit());
                 var counts = result.output().lines().filter(line -> line.matches(

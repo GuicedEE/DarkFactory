@@ -45,6 +45,8 @@ public final class Events {
             .repeat().until(java.util.Objects::isNull)
             .onTermination().invoke(reader::close)
             .subscribe().with(command -> {
+                if (command.equals("refresh") || command.equals("stop"))
+                    LogManager.getLogger(Events.class).info("Console command received: {}",command);
                 switch (command) {
                     case "refresh" -> refresh.send("console");
                     case "stop" -> stop();
