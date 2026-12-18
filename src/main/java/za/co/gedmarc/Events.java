@@ -3,6 +3,11 @@ package za.co.gedmarc;
 import com.google.inject.Inject;
 import io.smallrye.mutiny.Uni;
 import io.smallrye.mutiny.subscription.UniEmitter;
+import io.smallrye.mutiny.subscription.Cancellable;
+import io.vertx.core.Vertx;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.util.concurrent.TimeUnit;
 import com.google.inject.name.Named;
 import com.guicedee.vertx.*;
 import org.apache.logging.log4j.LogManager;
@@ -12,28 +17,39 @@ import org.apache.logging.log4j.LogManager;
 public final class Events {
     static final String REFRESH = "darkfactory.refresh";
     private final Factory factory;
+    private final Vertx vertx;
+    private Cancellable console;
     @Inject @Named(REFRESH) VertxEventPublisher<String> refresh;
     private UniEmitter<? super Void> lifecycle;
     private boolean active, pending, closing;
 
-    @Inject Events(Factory factory) {
+    @Inject Events(Factory factory, Vertx vertx) {
         this.factory = factory;
+        this.vertx = vertx;
     }
 
     Uni<Void> start() {
         return Uni.createFrom().emitter(signal -> {
             lifecycle = signal;
             trigger();
-            Thread.startVirtualThread(() -> {
-                var input = new java.util.Scanner(System.in);
-                while (input.hasNextLine()) {
-                    switch (input.nextLine().trim()) {
-                        case "refresh" -> refresh.send("console");
-                        case "stop" -> { stop(); return; }
-                    }
-                }
-            });
+            listen(new BufferedReader(new InputStreamReader(System.in)));
         });
+    }
+
+    private synchronized void listen(BufferedReader input) {
+        if (closing) return;
+        // A human may leave stdin idle. Keep reads off the event loop and shared worker pool.
+        var reader = vertx.createSharedWorkerExecutor("factory-console", 1, Long.MAX_VALUE, TimeUnit.NANOSECONDS);
+        console = Uni.createFrom().completionStage(() -> reader.executeBlocking(input::readLine).toCompletionStage())
+            .map(line -> line == null ? null : line.trim())
+            .repeat().until(java.util.Objects::isNull)
+            .onTermination().invoke(reader::close)
+            .subscribe().with(command -> {
+                switch (command) {
+                    case "refresh" -> refresh.send("console");
+                    case "stop" -> stop();
+                }
+            }, error -> LogManager.getLogger(Events.class).error("Console input failed", error));
     }
 
     @VertxEventDefinition(value=REFRESH,options=@VertxEventOptions(localOnly=true))
@@ -60,6 +76,7 @@ public final class Events {
 
     synchronized void stop() {
         closing = true;
+        if (console != null) console.cancel();
         if (!active && lifecycle != null) lifecycle.complete(null);
     }
 }
