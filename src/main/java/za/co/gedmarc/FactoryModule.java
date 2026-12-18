@@ -37,7 +37,7 @@ public final class FactoryModule extends AbstractModule
     }
 
     @Provides @Singleton
-    Api api(RestClients rest, Config settings) {
-        return new Api(rest,"https://api.github.com",Environment.getSystemPropertyOrEnvironment(settings.githubTokenEnv()));
+    Api api(RestClients rest, Config settings, History history) {
+        return new Api(history,rest,"https://api.github.com",Environment.getSystemPropertyOrEnvironment(settings.githubTokenEnv()));
     }
 }

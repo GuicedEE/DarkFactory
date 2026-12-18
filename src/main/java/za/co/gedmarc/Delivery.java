@@ -59,13 +59,13 @@ final class Delivery {
     private Uni<Void> prepare(Run run, Workspace work, Factory.Slots lock, JsonObject report,
                               Function<JsonObject,Uni<JsonObject>> implement) {
         Path root = work.root();
-        return verifyOrigin(root,run.issue().key().split("#")[0])
-            .chain(() -> git(root,"symbolic-ref","--short","HEAD"))
+        return verifyOrigin(run,root,run.issue().key().split("#")[0])
+            .chain(() -> git(run,root,"symbolic-ref","--short","HEAD"))
             .invoke(branch -> report.put("branch",branch))
-            .chain(() -> git(root,"rev-parse","HEAD"))
+            .chain(() -> git(run,root,"rev-parse","HEAD"))
             .invoke(base -> report.put("base",base))
-            .chain(() -> cleanScope(work))
-            .chain(() -> io(work::read))
+            .chain(() -> cleanScope(run,work))
+            .chain(() -> read(run,work))
             .chain(before -> {
                 var context = new JsonObject().put("files",before).put("base",report.getString("base"))
                     .put("issue",run.issue().key()).put("title",run.issue().title()).put("body",run.issue().body());
@@ -75,25 +75,36 @@ final class Delivery {
             });
     }
 
-    private Uni<Void> cleanScope(Workspace work) {
+    private Uni<JsonObject> read(Run run, Workspace work) {
+        var input = new JsonObject().put("directory",work.root().toString()).put("paths",new JsonArray(work.paths()));
+        return Call.trace(history,run,Call.Kind.READ_FILES,null,null,input,
+            call -> io(work::read).invoke(files -> call.output = files.encode()));
+    }
+
+    private Uni<String> git(Run run, Path root, String... args) {
+        var input = new JsonObject().put("directory",root.toString()).put("args",new JsonArray(List.of(args)));
+        return Call.trace(history,run,Call.Kind.GIT,null,null,input,call -> Commands.git(call,root,args));
+    }
+
+    private Uni<Void> cleanScope(Run run, Workspace work) {
         var args = new ArrayList<>(List.of("status","--porcelain","--untracked-files=all","--"));
         args.addAll(work.paths());
-        return git(work.root(),args.toArray(String[]::new)).invoke(status -> {
+        return git(run,work.root(),args.toArray(String[]::new)).invoke(status -> {
             if (!status.isEmpty()) throw new Blocked("Pre-existing edits in issue scope");
         }).replaceWithVoid();
     }
 
-    private Uni<Void> verifyOrigin(Path root, String repo) {
-        return git(root,"remote","get-url","--all","origin").chain(fetch -> {
+    private Uni<Void> verifyOrigin(Run run, Path root, String repo) {
+        return git(run,root,"remote","get-url","--all","origin").chain(fetch -> {
             if (!matches.test(repo,fetch)) throw new Blocked("Unexpected fetch origin");
-            return git(root,"remote","get-url","--push","--all","origin");
+            return git(run,root,"remote","get-url","--push","--all","origin");
         }).invoke(push -> {
             if (!matches.test(repo,push)) throw new Blocked("Unexpected push origin");
         }).replaceWithVoid();
     }
 
-    private Uni<Void> verifyRemote(Path root,String sha) {
-        return git(root,"ls-remote","--exit-code","origin","refs/heads/master").invoke(line -> {
+    private Uni<Void> verifyRemote(Run run, Path root,String sha) {
+        return git(run,root,"ls-remote","--exit-code","origin","refs/heads/master").invoke(line -> {
             if (!line.equals(sha+"\trefs/heads/master")) throw new Blocked("Remote master differs from "+sha);
         }).replaceWithVoid();
     }
@@ -101,7 +112,10 @@ final class Delivery {
     private Uni<Void> apply(Run run, Workspace work, JsonObject before, JsonObject edits, JsonObject report, Factory.Slots lock) {
         var plan = run.team().tests().get(run.issue().key().split("#")[0]);
         report.put("files",new JsonArray(List.copyOf(edits.fieldNames())));
-        return api.confirm(run).chain(() -> cleanScope(work)).chain(() -> io(() -> work.write(before,edits)))
+        return api.confirm(run).chain(() -> cleanScope(run,work))
+            .chain(() -> Call.trace(history,run,Call.Kind.WRITE_FILES,null,null,
+                new JsonObject().put("directory",work.root().toString()).put("edits",edits),
+                call -> io(() -> work.write(before,edits)).invoke(files -> call.output = files.encode())))
             .call(expected -> history.recordEvent(run,null,EDITED,report))
             .chain(expected -> test(run,work.root(),plan,report)
                 .chain(() -> lock.run(Uni.createFrom().deferred(() -> api.confirm(run))
@@ -111,8 +125,10 @@ final class Delivery {
     private Uni<Void> test(Run run, Path root, Config.TestPlan plan, JsonObject report) {
         report.put("tests",new JsonArray(plan.command()));
         return history.recordEvent(run,null,TESTING,report)
-            .chain(() -> Commands.run(root,plan.command(),plan.timeoutSeconds(),true,null,Map.of(),
-                "run="+run.id()+" issue="+run.issue().key()+" test"))
+            .chain(() -> Call.trace(history,run,Call.Kind.TEST,null,null,new JsonObject()
+                .put("directory",root.toString()).put("command",new JsonArray(plan.command())).put("timeout",plan.timeoutSeconds()),
+                call -> Commands.run(root,plan.command(),plan.timeoutSeconds(),true,null,Map.of(),
+                    "run="+run.id()+" issue="+run.issue().key()+" test").invoke(call::process)))
             .chain(result -> {
                 report.put("exit",result.exit());
                 var counts = result.output().lines().filter(line -> line.matches(
@@ -133,36 +149,35 @@ final class Delivery {
         commit.addAll(files);
         var add = new ArrayList<>(List.of("add","--intent-to-add","--"));
         add.addAll(files);
-        return verifyOrigin(root,run.issue().key().split("#")[0])
-            .chain(() -> git(root,"symbolic-ref","--short","HEAD"))
+        return verifyOrigin(run,root,run.issue().key().split("#")[0])
+            .chain(() -> git(run,root,"symbolic-ref","--short","HEAD"))
             .invoke(branch -> {
                 if (!branch.equals(report.getString("branch"))) throw new Blocked("Branch changed");
             })
-            .chain(() -> git(root,"rev-parse","HEAD"))
+            .chain(() -> git(run,root,"rev-parse","HEAD"))
             .invoke(parent -> report.put("parent",parent))
-            .call(parent -> verifyRemote(root,parent))
-            .chain(() -> io(() -> {
-                if (!expected.equals(work.read())) throw new Blocked("Reviewed files changed during testing");
-                return true;
+            .call(parent -> verifyRemote(run,root,parent))
+            .chain(() -> read(run,work).invoke(filesNow -> {
+                if (!expected.equals(filesNow)) throw new Blocked("Reviewed files changed during testing");
             }))
             .chain(() -> {
                 report.put("stage",new JsonArray(add));
-                return git(root,add.toArray(String[]::new));
+                return git(run,root,add.toArray(String[]::new));
             }).chain(() -> {
                 report.put("commitCommand",new JsonArray(commit));
-                return git(root,commit.toArray(String[]::new));
+                return git(run,root,commit.toArray(String[]::new));
             })
-            .chain(() -> git(root,"rev-parse","HEAD"))
+            .chain(() -> git(run,root,"rev-parse","HEAD"))
             .invoke(sha -> report.put("commit",sha).put("push","git push --porcelain origin "+sha+":refs/heads/master"))
-            .call(sha -> git(root,"diff-tree","--no-commit-id","-r","--name-only","-z",report.getString("parent"),sha)
+            .call(sha -> git(run,root,"diff-tree","--no-commit-id","-r","--name-only","-z",report.getString("parent"),sha)
                 .invoke(names -> {
                     if (!Set.copyOf(Arrays.asList(names.split("\\x00"))).equals(files))
                         throw new Blocked("Commit contains unexpected paths");
                 }))
             .call(sha -> history.recordEvent(run,null,COMMITTED,report))
-            .chain(sha -> git(root,"push","--porcelain","origin",sha+":refs/heads/master")
+            .chain(sha -> git(run,root,"push","--porcelain","origin",sha+":refs/heads/master")
                 .call(output -> history.recordEvent(run,null,PUSHED,report))
-                .chain(() -> verifyRemote(root,sha)))
+                .chain(() -> verifyRemote(run,root,sha)))
             .chain(() -> history.recordEvent(run,null,VERIFIED,report.put("verified",true)
                 .put("verification","git ls-remote --exit-code origin refs/heads/master"))).replaceWithVoid();
     }

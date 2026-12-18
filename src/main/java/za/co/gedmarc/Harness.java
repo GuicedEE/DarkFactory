@@ -59,13 +59,19 @@ public enum Harness
         });
     }
 
-    Uni<JsonObject> invoke(Path root, UUID runId, Config.Agent agent, String prompt) {
+    Uni<JsonObject> invoke(Call call, Path root, UUID runId, Config.Agent agent, String prompt) {
         String key = agent.keyEnv()==null ? null : Environment.getSystemPropertyOrEnvironment(agent.keyEnv());
         String variable = agent.provider()==Models.Providers.Claude ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY";
         Map<String,String> credentials = key == null || key.isBlank() ? Map.of() : Map.of(variable,key);
         return Commands.run(root,command(agent,File.separatorChar=='\\'),1800,false,prompt,credentials,
                 "run="+runId+" agent="+agent.name()+" harness="+name())
-            .map(this::response);
+            .invoke(result -> {
+                call.process(result);
+                if (key!=null && !key.isBlank()) {
+                    call.output = call.output.replace(key,"[redacted]");
+                    call.stderr = call.stderr.replace(key,"[redacted]");
+                }
+            }).map(this::response);
     }
 
     JsonObject response(Commands.Result result) {

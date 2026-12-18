@@ -91,6 +91,31 @@ class FactoryTest {
         assertThrows(Delivery.Blocked.class, () -> Harness.Codex.response(new Commands.Result(1,"")));
     }
 
+    @Test void usageAndCost() {
+        var rates = new Config.Rates(java.math.BigDecimal.TEN,java.math.BigDecimal.ONE,null,java.math.BigDecimal.TEN);
+        String turn = """
+            {"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":10}}
+            """;
+        var codex = Usage.read(turn+turn,Harness.Codex,Models.Providers.ChatGPT,rates);
+        assertEquals(160L,codex.tokens().getLong("input"));
+        assertEquals(40L,codex.tokens().getLong("cached"));
+        assertEquals("0.001840",codex.cost().toPlainString());
+        assertEquals(Usage.Source.CONFIGURED_RATES,codex.source());
+        assertNull(Usage.read(turn,Harness.Codex,Models.Providers.ChatGPT,null).cost());
+        var claude = Usage.read("""
+            {"type":"result","total_cost_usd":0.012,"usage":{"input_tokens":2,"cache_read_input_tokens":3,"output_tokens":4}}
+            """,Harness.Claude,Models.Providers.Claude,rates);
+        assertEquals("0.012",claude.cost().toPlainString());
+        assertEquals(2L,claude.tokens().getLong("input"));
+        var freehand = Usage.read("""
+            {"type":"result","usage":{"cost_usd":0,"input_tokens":30,"cached_tokens":8,"cache_write_tokens":2,"output_tokens":4}}
+            """,Harness.Freehand,Models.Providers.ChatGPT,null);
+        assertEquals(20L,freehand.tokens().getLong("input"));
+        assertEquals(0,freehand.cost().signum());
+        assertEquals(Usage.Source.HARNESS_ESTIMATE,freehand.source());
+        assertNull(Usage.read("{}",null,Models.Providers.Local,rates).cost());
+    }
+
     @Test void processLogging() {
         var answer = new JsonObject().put("advice","private response").encode();
         var item = new JsonObject().put("type","agent_message").put("text",answer);
@@ -273,7 +298,8 @@ class FactoryTest {
                         }
                         var choice = new JsonObject().put("message",new JsonObject().put("content",answer.encode()))
                             .put("finish_reason","stop");
-                        result = new JsonObject().put("choices",new JsonArray().add(choice)).encode();
+                        result = new JsonObject().put("choices",new JsonArray().add(choice))
+                            .put("usage",new JsonObject().put("prompt_tokens",50).put("completion_tokens",10).put("cost_usd",0.0025)).encode();
                         if (answer.containsKey("advice")) {
                             if (pending.size()==(success ? 4 : 2)) for (var response : pending) response.end(result);
                             return;
@@ -308,7 +334,7 @@ class FactoryTest {
             var rest = IGuiceContext.get(RestClients.class);
             var history = IGuiceContext.get(History.class);
             var pool = history.pool();
-            var api = new Api(rest,root,null);
+            var api = new Api(history,rest,root,null);
             var delivery = new Delivery(history,api,(repo,url) -> Path.of(url).equals(directory.resolve("remote.git")));
             return history.initialize()
                 .chain(() -> new Factory(config,api,history,delivery).reconcile()
@@ -324,6 +350,28 @@ class FactoryTest {
                         assertTrue(log.contains("Resolve Example-Org/DarkFactory#1\n\n1.txt"),log);
                         assertTrue(log.contains("Resolve Example-Org/DarkFactory#2\n\n2.txt"),log);
                     } else assertFalse(log.contains("Resolve"),log);
+                })
+                .chain(() -> Uni.createFrom().completionStage(() -> pool.preparedQuery("""
+                    SELECT run_id,issue,count(*) FILTER (WHERE kind='MODEL') AS models,
+                           count(*) FILTER (WHERE kind='MODEL' AND input->'body'->'messages' IS NOT NULL
+                               AND output::jsonb->'choices' IS NOT NULL AND cost_source='REPORTED'
+                               AND cost_usd=0.0025 AND usage->>'input'='50') AS priced,
+                           bool_and(finished_at IS NOT NULL) AS finished,
+                           bool_or(kind='TEST' AND output LIKE '%verification stdout%' AND stderr LIKE '%verification stderr%') AS tested,
+                           bool_or(kind='GITHUB') AS github, bool_or(kind='WRITE_FILES') AS edited,
+                           bool_or(kind='GIT') AS git, bool_or(kind='EVENT') AS events,
+                           bool_or(kind IN ('GIT','TEST') AND state='FAILED' AND result_code<>0) AS failed
+                    FROM factory_issue_trace WHERE revision=$1 GROUP BY run_id, issue
+                    """).execute(io.vertx.sqlclient.Tuple.of(revision)).toCompletionStage()))
+                .invoke(rows -> {
+                    assertEquals(success ? 2 : 1,rows.size());
+                    rows.forEach(row -> {
+                        assertEquals(4L,row.getLong("models"));
+                        assertEquals(4L,row.getLong("priced"));
+                        for (var field : List.of("finished","tested","github","edited","git","events"))
+                            assertTrue(row.getBoolean(field),field);
+                        assertEquals(!success,row.getBoolean("failed"));
+                    });
                 })
                 .chain(() -> Uni.createFrom().completionStage(() -> pool.preparedQuery(
                     "select event_id,run_id,organization,state,detail from factory_history where revision=$1 and state in ('VERIFIED','FAILED')")

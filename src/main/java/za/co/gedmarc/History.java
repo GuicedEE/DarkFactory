@@ -29,6 +29,28 @@ record History(@com.google.inject.name.Named("factory-history") SqlClient pool) 
                 state text not null, detail jsonb not null
             );
             ALTER TABLE factory_history ADD COLUMN IF NOT EXISTS organization text;
+            CREATE INDEX IF NOT EXISTS factory_issue_history ON factory_history(issue,recorded_at);
+            CREATE TABLE IF NOT EXISTS factory_call (
+                call_id uuid PRIMARY KEY, run_id uuid NOT NULL,
+                started_at timestamptz NOT NULL DEFAULT clock_timestamp(), finished_at timestamptz,
+                organization text NOT NULL, project integer NOT NULL, orchestrator text NOT NULL,
+                issue text, revision text, kind text NOT NULL, state text NOT NULL,
+                agent text, role text, provider text, model text, effort text, harness text,
+                input jsonb NOT NULL, output text, stderr text, result_code integer, error text,
+                usage jsonb, cost_usd numeric, cost_source text
+            );
+            CREATE INDEX IF NOT EXISTS factory_call_run ON factory_call(run_id,started_at);
+            CREATE INDEX IF NOT EXISTS factory_call_issue ON factory_call(issue,started_at);
+            CREATE OR REPLACE VIEW factory_issue_trace AS
+                SELECT issue,run_id,event_id AS id,recorded_at AS started_at,recorded_at AS finished_at,
+                       organization,project,orchestrator,revision,'EVENT' AS kind,state,agent,role,model,
+                       detail AS input,NULL::text AS output,NULL::text AS stderr,NULL::integer AS result_code,
+                       NULL::text AS error,NULL::jsonb AS usage,NULL::numeric AS cost_usd,NULL::text AS cost_source
+                FROM factory_history
+                UNION ALL
+                SELECT issue,run_id,call_id,started_at,finished_at,organization,project,orchestrator,revision,
+                       kind,state,agent,role,model,input,output,stderr,result_code,error,usage,cost_usd,cost_source
+                FROM factory_call;
             CREATE UNIQUE INDEX IF NOT EXISTS factory_claim ON factory_history(issue,revision)
                 WHERE state='CLAIMED';
             CREATE INDEX IF NOT EXISTS factory_run ON factory_history(run_id,recorded_at)

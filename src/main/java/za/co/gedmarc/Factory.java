@@ -61,7 +61,7 @@ final class Factory {
 
     private Uni<Void> scan(Orchestrator team) {
         var run = new Run(team,null);
-        return api.scan(team).call(board -> history.recordEvent(run,null,SCANNED,new JsonObject()
+        return api.scan(run).call(board -> history.recordEvent(run,null,SCANNED,new JsonObject()
                 .put("items",board.items()).put("ready",board.ready().size()).put("mode",team.mode().name())))
             .onFailure().call(error -> failure(run,null,error))
             .chain(board -> {

@@ -96,6 +96,30 @@ Advisors run together, one implementer uses their advice, and reviewers examine 
 
 ## Inspect output
 
+Use `factory_issue_trace` to follow an issue across revisions. Each `EVENT` comes from `factory_history`. The other rows come from `factory_call`. Each application call gets a UUID and a start row before execution. An unfinished row may indicate an interrupted run. The `CLAIMED` event's `input->>'scan'` identifies the parent project scan, including board requests shared by multiple issues.
+
+```sql
+SELECT started_at, finished_at, run_id, id, kind, state, agent, model,
+       result_code, error, usage, cost_usd, cost_source, input, output, stderr
+FROM factory_issue_trace
+WHERE issue = 'Example-Org/Example#42'
+ORDER BY started_at, id;
+
+SELECT run_id, count(*) AS model_calls, sum(cost_usd) AS known_usd,
+       count(*) FILTER (WHERE cost_usd IS NULL) AS unpriced_calls
+FROM factory_call
+WHERE issue = 'Example-Org/Example#42' AND kind = 'MODEL'
+GROUP BY run_id;
+```
+
+Each model row stores the REST request body or CLI prompt and command, the raw response or JSON event stream, provider, harness and effort. A harness invocation may contain several internal turns. Codex usage is summed over completed turns. The original usage figures are in `usage.raw`. The normalized input count excludes cache reads. A reported zero is distinct from a missing cost. `REPORTED` uses an explicit USD amount, `HARNESS_ESTIMATE` identifies Freehand's estimate, and `CONFIGURED_RATES` uses the agent's optional `usdPerMillion` rates when no cost was reported. Missing usage or a missing applicable price leaves the cost null. Supply rates for the selected model in USD per million tokens. These example values are illustrative.
+
+```json
+{"usdPerMillion":{"input":1.00,"cached":0.10,"cacheWrite":1.25,"output":5.00}}
+```
+
+Restrict database and backup access. The trace contains private issue text, source files, prompts, test output and model responses. Request headers and process environments are excluded. Git and test streams retain their last 65,536 characters each. Harness stdout has an 8 MiB character limit. NUL separators in text are escaped. Historical runs before this change retain their original event data.
+
 ```sql
 SELECT recorded_at, organization, project, orchestrator, issue, run_id, agent, role, model, state
 FROM factory_history ORDER BY recorded_at DESC LIMIT 50;

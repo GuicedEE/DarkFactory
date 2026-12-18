@@ -39,8 +39,7 @@ public final class RestClients {
             var page = read.getWebClient().getAbs(url).followRedirects(false).timeout(30000);
             headers.forEach(page::putHeader);
             return Uni.createFrom().completionStage(() -> page.send().toCompletionStage()).map(response -> {
-                if (response.statusCode()!=200) throw new IllegalStateException("HTTP "+response.statusCode());
-                return new Api.Reply(response.bodyAsString(),response.getHeader("Link"));
+                return new Api.Reply(response.bodyAsString(),response.getHeader("Link"),response.statusCode());
             });
         }
         var endpoint = method == HttpMethod.GET ? read : method == HttpMethod.PATCH ? status :
@@ -49,6 +48,6 @@ public final class RestClients {
             new RestClient<byte[],String>(endpoint.getWebClient(),endpoint.getEndpoint(),endpoint.getEndpointName(),
                 url,byte[].class,String.class,String.class);
         return client.send(body==null ? null : body.toBuffer().getBytes(),headers,Map.of())
-            .map(text -> new Api.Reply(text,null));
+            .map(text -> new Api.Reply(text,null,null));
     }
 }

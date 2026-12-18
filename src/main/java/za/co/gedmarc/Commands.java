@@ -13,7 +13,9 @@ import java.util.concurrent.Callable;
 
 /** Exit notifications resume the pipeline. Process creation and file I/O stay off the event loop. */
 final class Commands {
-    record Result(int exit, String output) {}
+    record Result(int exit, String output, String stderr) {
+        Result(int exit, String output) { this(exit,output,""); }
+    }
     private static final Logger log = LogManager.getLogger(Commands.class);
 
     static <T> Uni<T> io(Callable<T> action) {
@@ -77,10 +79,7 @@ final class Commands {
                     int code = process.exitValue();
                     if (code == 0) log.info("{} exit=0",tag);
                     else log.warn("{} exit={}",tag,code);
-                    String output = results.getItem1();
-                    if (!harness && (test || code != 0) && !results.getItem2().isEmpty())
-                        output += "\n" + results.getItem2();
-                    return new Result(code,output);
+                    return new Result(code,results.getItem1(),results.getItem2());
                 });
         });
     }
@@ -91,12 +90,17 @@ final class Commands {
     }
 
     static Uni<String> git(Path root, String... args) {
+        return git(null,root,args);
+    }
+
+    static Uni<String> git(Call call, Path root, String... args) {
         var argv = new ArrayList<String>();
         argv.add("git");
         argv.addAll(List.of(args));
         return run(root,argv,180,false).map(result -> {
+            if (call!=null) call.process(result);
             if (result.exit()!=0) {
-                String reason = result.output().lines().filter(line -> line.contains("[rejected]") ||
+                String reason = (result.output()+"\n"+result.stderr()).lines().filter(line -> line.contains("[rejected]") ||
                     line.contains("[remote rejected]") || line.contains("GH013")).findFirst().orElse("");
                 throw new Delivery.Blocked("git "+args[0]+" exited "+result.exit()+" "+reason);
             }

@@ -1,6 +1,7 @@
 package za.co.gedmarc;
 
 import java.net.URI;
+import java.math.BigDecimal;
 import java.util.*;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -8,8 +9,15 @@ record Config(String databaseEnv, String githubTokenEnv, Harness harness, int ma
               int maxAgents, List<Orchestrator> orchestrators) {
     enum Mode { MONITOR, RUN }
     enum Role { ADVISOR, IMPLEMENTER, REVIEWER }
+    record Rates(BigDecimal input, BigDecimal cached, BigDecimal cacheWrite, BigDecimal output) {
+        Rates {
+            if (input == null || output == null || input.signum()<0 || output.signum()<0 ||
+                (cached != null && cached.signum()<0) || (cacheWrite != null && cacheWrite.signum()<0))
+                throw new IllegalArgumentException("Expected nonnegative USD rates per million tokens");
+        }
+    }
     record Agent(String name, Role role, Harness harness, Models.Providers provider, String endpoint, String keyEnv,
-                 Models model, Models.Effort effort, String instructions) {
+                 Models model, Models.Effort effort, String instructions, Rates usdPerMillion) {
         Agent {
             required(name, instructions);
             if (model == null) model = Models.Astra63;
