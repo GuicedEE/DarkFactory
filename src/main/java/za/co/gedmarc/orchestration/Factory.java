@@ -1,21 +1,29 @@
-package za.co.gedmarc;
+package za.co.gedmarc.orchestration;
+
+import za.co.gedmarc.client.Api;
+import za.co.gedmarc.config.Config;
+import za.co.gedmarc.delivery.Delivery;
+import za.co.gedmarc.delivery.Workspace;
+import za.co.gedmarc.execution.Blocked;
+import za.co.gedmarc.execution.Slots;
+import za.co.gedmarc.history.History;
 
 import io.smallrye.mutiny.Uni;
 import io.vertx.core.json.*;
 import java.util.*;
 import org.apache.logging.log4j.LogManager;
-import static za.co.gedmarc.Config.*;
-import static za.co.gedmarc.History.*;
-import static za.co.gedmarc.History.State.*;
+import static za.co.gedmarc.config.Config.*;
+import static za.co.gedmarc.history.History.*;
+import static za.co.gedmarc.history.History.State.*;
 
-final class Factory {
+public final class Factory {
     private final Config config;
     private final Api api;
     private final History history;
     private final Slots issues, agents;
     private final Delivery delivery;
 
-    @com.google.inject.Inject Factory(Config config, Api api, History history, Delivery delivery) {
+    @com.google.inject.Inject public Factory(Config config, Api api, History history, Delivery delivery) {
         this.delivery = delivery;
         this.config = config;
         this.api = api;
@@ -24,37 +32,7 @@ final class Factory {
         agents = new Slots(config.maxAgents());
     }
 
-    /** FIFO admission shared across teams, without blocking Vert.x threads. */
-    static final class Slots {
-        private final Queue<Runnable> waiting = new ArrayDeque<>();
-        private int available;
-
-        Slots(int available) { this.available = available; }
-
-        <T> Uni<T> run(Uni<T> job) {
-            return Uni.createFrom().<Void>emitter(signal -> {
-                synchronized (this) {
-                    if (available == 0) {
-                        waiting.add(() -> signal.complete(null));
-                        return;
-                    }
-                    available--;
-                }
-                signal.complete(null);
-            }).chain(() -> job.eventually(this::release));
-        }
-
-        private void release() {
-            Runnable next;
-            synchronized (this) {
-                next = waiting.poll();
-                if (next == null) available++;
-            }
-            if (next != null) next.run();
-        }
-    }
-
-    Uni<Void> reconcile() {
+    public Uni<Void> reconcile() {
         return Uni.createFrom().deferred(() -> Uni.join().all(config.orchestrators().stream()
             .map(this::scan).toList()).andCollectFailures().replaceWithVoid());
     }
@@ -94,7 +72,7 @@ final class Factory {
                     return history.recordEvent(run,null,approved ? REVIEWED : REJECTED,new JsonObject()
                         .put("base",context.getString("base")).put("candidate",candidate).put("reviews",reviews))
                         .map(saved -> {
-                            if (!approved) throw new Delivery.Blocked("Review rejected the changes");
+                            if (!approved) throw new Blocked("Review rejected the changes");
                             return candidate.getJsonObject("files");
                         });
                 });

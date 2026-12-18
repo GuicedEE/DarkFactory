@@ -1,4 +1,12 @@
-package za.co.gedmarc;
+package za.co.gedmarc.delivery;
+
+import za.co.gedmarc.client.Api;
+import za.co.gedmarc.config.Config;
+import za.co.gedmarc.execution.Blocked;
+import za.co.gedmarc.execution.Commands;
+import za.co.gedmarc.execution.Slots;
+import za.co.gedmarc.history.Call;
+import za.co.gedmarc.history.History;
 
 import com.google.inject.Inject;
 import org.apache.logging.log4j.LogManager;
@@ -8,42 +16,38 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.*;
-import static za.co.gedmarc.Commands.*;
-import static za.co.gedmarc.History.*;
-import static za.co.gedmarc.History.State.*;
+import static za.co.gedmarc.execution.Commands.*;
+import static za.co.gedmarc.history.History.*;
+import static za.co.gedmarc.history.History.State.*;
 
 /** Same checkout for every issue. Only the Git ref update is serialized. */
-final class Delivery {
-    static final class Blocked extends RuntimeException {
-        Blocked(String message) { super(message); }
-    }
-
+public final class Delivery {
     private final History history;
     private final Api api;
     private final BiPredicate<String,String> matches;
-    private final Map<Path,Factory.Slots> locks = new ConcurrentHashMap<>();
+    private final Map<Path,Slots> locks = new ConcurrentHashMap<>();
 
     @Inject Delivery(History history, Api api) {
         this(history,api,Delivery::githubOrigin);
     }
 
-    Delivery(History history, Api api, BiPredicate<String,String> matches) {
+    public Delivery(History history, Api api, BiPredicate<String,String> matches) {
         this.history = history;
         this.api = api;
         this.matches = matches;
     }
 
-    static boolean githubOrigin(String repository, String url) {
+    public static boolean githubOrigin(String repository, String url) {
         String normalized = url.replaceFirst("\\.git$","");
         return List.of("https://github.com/","git@github.com:","ssh://git@github.com/").stream()
             .anyMatch(prefix -> normalized.equalsIgnoreCase(prefix+repository));
     }
 
-    Uni<Void> execute(Run run, Function<JsonObject,Uni<JsonObject>> implement) {
+    public Uni<Void> execute(Run run, Function<JsonObject,Uni<JsonObject>> implement) {
         return Uni.createFrom().deferred(() -> {
             var report = new JsonObject().put("issue",run.issue().key());
             return Workspace.open(run).chain(work -> {
-                var lock = locks.computeIfAbsent(work.root(),ignored -> new Factory.Slots(1));
+                var lock = locks.computeIfAbsent(work.root(),ignored -> new Slots(1));
                 return prepare(run,work,lock,report,implement);
             }).onFailure().call(error -> {
                 String reason = error instanceof Blocked ? error.getMessage() : error.getClass().getSimpleName();
@@ -56,7 +60,7 @@ final class Delivery {
         });
     }
 
-    private Uni<Void> prepare(Run run, Workspace work, Factory.Slots lock, JsonObject report,
+    private Uni<Void> prepare(Run run, Workspace work, Slots lock, JsonObject report,
                               Function<JsonObject,Uni<JsonObject>> implement) {
         Path root = work.root();
         return verifyOrigin(run,root,run.issue().key().split("#")[0])
@@ -78,7 +82,7 @@ final class Delivery {
     private Uni<JsonObject> read(Run run, Workspace work) {
         var input = new JsonObject().put("directory",work.root().toString()).put("paths",new JsonArray(work.paths()));
         return Call.trace(history,run,Call.Kind.READ_FILES,null,null,input,
-            call -> io(work::read).invoke(files -> call.output = files.encode()));
+            call -> io(work::read).invoke(call::files));
     }
 
     private Uni<String> git(Run run, Path root, String... args) {
@@ -109,13 +113,13 @@ final class Delivery {
         }).replaceWithVoid();
     }
 
-    private Uni<Void> apply(Run run, Workspace work, JsonObject before, JsonObject edits, JsonObject report, Factory.Slots lock) {
+    private Uni<Void> apply(Run run, Workspace work, JsonObject before, JsonObject edits, JsonObject report, Slots lock) {
         var plan = run.team().tests().get(run.issue().key().split("#")[0]);
         report.put("files",new JsonArray(List.copyOf(edits.fieldNames())));
         return api.confirm(run).chain(() -> cleanScope(run,work))
             .chain(() -> Call.trace(history,run,Call.Kind.WRITE_FILES,null,null,
                 new JsonObject().put("directory",work.root().toString()).put("edits",edits),
-                call -> io(() -> work.write(before,edits)).invoke(files -> call.output = files.encode())))
+                call -> io(() -> work.write(before,edits)).invoke(call::files)))
             .call(expected -> history.recordEvent(run,null,EDITED,report))
             .chain(expected -> test(run,work.root(),plan,report)
                 .chain(() -> lock.run(Uni.createFrom().deferred(() -> api.confirm(run))
@@ -128,7 +132,7 @@ final class Delivery {
             .chain(() -> Call.trace(history,run,Call.Kind.TEST,null,null,new JsonObject()
                 .put("directory",root.toString()).put("command",new JsonArray(plan.command())).put("timeout",plan.timeoutSeconds()),
                 call -> Commands.run(root,plan.command(),plan.timeoutSeconds(),true,null,Map.of(),
-                    "run="+run.id()+" issue="+run.issue().key()+" test").invoke(call::process)))
+                    "run="+run.id()+" issue="+run.issue().key()+" test").invoke(result -> result.capture(call))))
             .chain(result -> {
                 report.put("exit",result.exit());
                 var counts = result.output().lines().filter(line -> line.matches(

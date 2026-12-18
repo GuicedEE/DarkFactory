@@ -1,4 +1,4 @@
-package za.co.gedmarc;
+package za.co.gedmarc.execution;
 
 import io.vertx.core.json.JsonObject;
 import org.apache.logging.log4j.LogManager;
@@ -9,7 +9,7 @@ import java.util.Collection;
 import java.util.regex.Pattern;
 
 /** Drain each pipe independently. Parsing receives the original output, including Git's NUL separators. */
-final class ProcessOutput {
+public final class ProcessOutput {
     private static final Logger log = LogManager.getLogger(ProcessOutput.class);
     private static final Pattern SECRET = Pattern.compile(
         "(?i)(https?://)[^/\\s@]+@|(?:bearer|basic)\\s+\\S+|(?:[\\w.-]*(?:token|password|secret|api[_-]?key))[\"']?\\s*[:=]\\s*\\S+|(?:gh[pousr]_|github_pat_|sk-)[\\w-]+");
@@ -50,12 +50,12 @@ final class ProcessOutput {
         else log.info("{} stdout | {}",tag,text);
     }
 
-    static String redact(String text, Collection<String> credentials) {
+    public static String redact(String text, Collection<String> credentials) {
         for (String value : credentials) if (!value.isEmpty()) text = text.replace(value,"[redacted]");
         return SECRET.matcher(text).replaceAll("[redacted]").replaceAll("\\p{Cntrl}", " ");
     }
 
-    static String event(String text) {
+    public static String event(String text) {
         // Agent events can contain entire files, tool inputs or the original prompt.
         try {
             var json = new JsonObject(text);

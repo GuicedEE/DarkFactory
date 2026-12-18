@@ -1,4 +1,6 @@
-package za.co.gedmarc;
+package za.co.gedmarc.execution;
+
+import za.co.gedmarc.history.Call;
 
 import io.smallrye.mutiny.Uni;
 import io.smallrye.mutiny.infrastructure.Infrastructure;
@@ -12,13 +14,14 @@ import java.util.*;
 import java.util.concurrent.Callable;
 
 /** Exit notifications resume the pipeline. Process creation and file I/O stay off the event loop. */
-final class Commands {
-    record Result(int exit, String output, String stderr) {
-        Result(int exit, String output) { this(exit,output,""); }
+public final class Commands {
+    public record Result(int exit, String output, String stderr) {
+        public void capture(Call call) { call.capture(output,stderr,exit); }
+        public Result(int exit, String output) { this(exit,output,""); }
     }
     private static final Logger log = LogManager.getLogger(Commands.class);
 
-    static <T> Uni<T> io(Callable<T> action) {
+    public static <T> Uni<T> io(Callable<T> action) {
         return Uni.createFrom().<T>item(() -> {
             try { return action.call(); }
             catch (RuntimeException e) { throw e; }
@@ -26,11 +29,11 @@ final class Commands {
         }).runSubscriptionOn(Infrastructure.getDefaultWorkerPool());
     }
 
-    static Uni<Result> run(Path root, List<String> argv, int seconds, boolean test) {
+    public static Uni<Result> run(Path root, List<String> argv, int seconds, boolean test) {
         return run(root,argv,seconds,test,null,Map.of(),"");
     }
 
-    static Uni<Result> run(Path root, List<String> argv, int seconds, boolean test, String prompt,
+    public static Uni<Result> run(Path root, List<String> argv, int seconds, boolean test, String prompt,
                            Map<String,String> credentials, String context) {
         boolean harness = prompt != null;
         String command = argv.getFirst().equals("git") ? "git "+argv.get(1) : Path.of(argv.getFirst()).getFileName().toString();
@@ -89,20 +92,20 @@ final class Commands {
         process.destroyForcibly();
     }
 
-    static Uni<String> git(Path root, String... args) {
+    public static Uni<String> git(Path root, String... args) {
         return git(null,root,args);
     }
 
-    static Uni<String> git(Call call, Path root, String... args) {
+    public static Uni<String> git(Call call, Path root, String... args) {
         var argv = new ArrayList<String>();
         argv.add("git");
         argv.addAll(List.of(args));
         return run(root,argv,180,false).map(result -> {
-            if (call!=null) call.process(result);
+            if (call!=null) result.capture(call);
             if (result.exit()!=0) {
                 String reason = (result.output()+"\n"+result.stderr()).lines().filter(line -> line.contains("[rejected]") ||
                     line.contains("[remote rejected]") || line.contains("GH013")).findFirst().orElse("");
-                throw new Delivery.Blocked("git "+args[0]+" exited "+result.exit()+" "+reason);
+                throw new Blocked("git "+args[0]+" exited "+result.exit()+" "+reason);
             }
             return result.output().stripTrailing();
         });

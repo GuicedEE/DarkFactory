@@ -1,28 +1,34 @@
-package za.co.gedmarc;
+package za.co.gedmarc.history;
+
+import za.co.gedmarc.config.Harness;
 
 import io.smallrye.mutiny.Uni;
 import io.vertx.core.json.JsonObject;
 import io.vertx.sqlclient.Tuple;
 import java.util.UUID;
 import java.util.function.Function;
-import static za.co.gedmarc.History.Run;
-import static za.co.gedmarc.Config.Agent;
+import static za.co.gedmarc.history.History.Run;
+import static za.co.gedmarc.config.Config.Agent;
 
 /** One subscription, one durable attempt. Persist the input before any external side effect. */
-final class Call {
-    enum Kind { MODEL, GITHUB, GIT, TEST, READ_FILES, WRITE_FILES }
+public final class Call {
+    public enum Kind { MODEL, GITHUB, GIT, TEST, READ_FILES, WRITE_FILES }
     enum State { STARTED, FINISHED, FAILED, CANCELLED }
     final UUID id = UUID.randomUUID();
-    String output, stderr;
-    Integer code;
+    private String output, stderr;
+    private Integer code;
 
-    void process(Commands.Result result) {
-        output = result.output();
-        stderr = result.stderr();
-        code = result.exit();
+    public void capture(String output, String stderr, Integer code) {
+        this.output = output;
+        this.stderr = stderr;
+        this.code = code;
     }
 
-    static <T> Uni<T> trace(History history, Run run, Kind kind, Agent agent, Harness harness,
+    public void files(JsonObject files) {
+        capture(files.encode(),null,null);
+    }
+
+    public static <T> Uni<T> trace(History history, Run run, Kind kind, Agent agent, Harness harness,
                             JsonObject input, Function<Call,Uni<T>> action) {
         return Uni.createFrom().deferred(() -> {
             var call = new Call();

@@ -1,5 +1,15 @@
 package za.co.gedmarc;
 
+import za.co.gedmarc.client.Api;
+import za.co.gedmarc.client.RestClients;
+import za.co.gedmarc.config.Config;
+import za.co.gedmarc.config.Harness;
+import za.co.gedmarc.config.Models;
+import za.co.gedmarc.delivery.Delivery;
+import za.co.gedmarc.history.History;
+import za.co.gedmarc.orchestration.Events;
+import za.co.gedmarc.orchestration.Factory;
+
 import com.guicedee.nativeimage.*;
 
 public final class NativeConfig implements GuiceNativeConfiguration {

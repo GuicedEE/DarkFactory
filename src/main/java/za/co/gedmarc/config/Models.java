@@ -1,4 +1,4 @@
-package za.co.gedmarc;
+package za.co.gedmarc.config;
 
 public enum Models
 {

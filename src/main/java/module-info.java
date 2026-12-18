@@ -20,5 +20,10 @@ module darkfactory {
         provides com.guicedee.client.services.lifecycle.IGuicePreDestroy with za.co.gedmarc.Application;
         requires io.vertx.sql.client;
         opens za.co.gedmarc to com.guicedee.vertx, com.guicedee.guicedinjection, tools.jackson.databind, com.google.guice, com.guicedee.rest.client;
+        opens za.co.gedmarc.config to tools.jackson.databind;
+        opens za.co.gedmarc.client to com.google.guice, com.guicedee.rest.client, com.guicedee.guicedinjection;
+        opens za.co.gedmarc.delivery to com.google.guice;
+        opens za.co.gedmarc.history to com.google.guice;
+        opens za.co.gedmarc.orchestration to com.google.guice, com.guicedee.vertx, com.guicedee.guicedinjection;
         provides com.guicedee.nativeimage.GuiceNativeConfiguration with za.co.gedmarc.NativeConfig;
 }

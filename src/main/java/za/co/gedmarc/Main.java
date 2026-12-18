@@ -1,5 +1,7 @@
 package za.co.gedmarc;
 
+import za.co.gedmarc.config.Config;
+
 import com.guicedee.client.IGuiceContext;
 import com.guicedee.guicedinjection.GuiceApplication;
 import java.io.*;

@@ -1,15 +1,19 @@
-package za.co.gedmarc;
+package za.co.gedmarc.history;
+
+import za.co.gedmarc.config.Config;
+import za.co.gedmarc.config.Harness;
+import za.co.gedmarc.config.Models;
 
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import java.math.BigDecimal;
 
 /** Monetary amounts are USD. Unknown usage and prices stay null. */
-record Usage(JsonObject tokens, BigDecimal cost, Source source) {
-    enum Source { REPORTED, HARNESS_ESTIMATE, CONFIGURED_RATES }
+public record Usage(JsonObject tokens, BigDecimal cost, Source source) {
+    public enum Source { REPORTED, HARNESS_ESTIMATE, CONFIGURED_RATES }
     static final Usage UNKNOWN = new Usage(null,null,null);
 
-    static Usage read(String body, Harness harness, Models.Providers provider, Config.Rates rates) {
+    public static Usage read(String body, Harness harness, Models.Providers provider, Config.Rates rates) {
         if (body == null || body.isBlank()) return UNKNOWN;
         try {
             var events = new JsonArray();

@@ -1,4 +1,8 @@
-package za.co.gedmarc;
+package za.co.gedmarc.delivery;
+
+import za.co.gedmarc.execution.Blocked;
+import za.co.gedmarc.execution.Commands;
+import za.co.gedmarc.history.History;
 
 import io.smallrye.mutiny.Uni;
 import io.vertx.core.json.JsonObject;
@@ -6,7 +10,7 @@ import java.io.*;
 import java.nio.file.*;
 import java.util.*;
 
-record Workspace(Path root, List<String> paths) {
+public record Workspace(Path root, List<String> paths) {
     static Uni<Workspace> open(History.Run run) {
         String key = run.issue().key();
         return Commands.io(() -> new Workspace(
@@ -15,11 +19,11 @@ record Workspace(Path root, List<String> paths) {
     }
 
     private Path resolve(String relative) throws IOException {
-        if (!paths.contains(relative)) throw new Delivery.Blocked("File outside configured scope");
+        if (!paths.contains(relative)) throw new Blocked("File outside configured scope");
         Path path = root.resolve(relative);
         for (Path current = path; !current.equals(root); current = current.getParent()) {
             if (Files.isSymbolicLink(current) || (Files.exists(current) && !current.toRealPath().startsWith(root)))
-                throw new Delivery.Blocked("Unsafe path "+relative);
+                throw new Blocked("Unsafe path "+relative);
         }
         return path;
     }
@@ -33,26 +37,26 @@ record Workspace(Path root, List<String> paths) {
                 continue;
             }
             if (!Files.isRegularFile(path) || Files.size(path)>1_000_000)
-                throw new Delivery.Blocked("Unsupported source "+relative);
+                throw new Blocked("Unsupported source "+relative);
             String text = Files.readString(path);
-            if (text.indexOf(0)>=0) throw new Delivery.Blocked("Binary source "+relative);
+            if (text.indexOf(0)>=0) throw new Blocked("Binary source "+relative);
             files.put(relative,text);
         }
         return files;
     }
 
-    static void validate(JsonObject originals, JsonObject replacements) {
-        if (replacements == null || replacements.isEmpty()) throw new Delivery.Blocked("Empty changes");
+    public static void validate(JsonObject originals, JsonObject replacements) {
+        if (replacements == null || replacements.isEmpty()) throw new Blocked("Empty changes");
         for (var entry : replacements) {
             if (!originals.containsKey(entry.getKey()) || !(entry.getValue() instanceof String after) ||
                 after.isBlank() || after.equals(originals.getString(entry.getKey())) || after.indexOf(0)>=0)
-                throw new Delivery.Blocked("Invalid or out-of-scope edit");
+                throw new Blocked("Invalid or out-of-scope edit");
         }
     }
 
     JsonObject write(JsonObject before, JsonObject edits) throws IOException {
         validate(before,edits);
-        if (!read().equals(before)) throw new Delivery.Blocked("Source changed during review");
+        if (!read().equals(before)) throw new Blocked("Source changed during review");
         for (var entry : edits) {
             Path path = resolve(entry.getKey());
             Files.createDirectories(path.getParent());

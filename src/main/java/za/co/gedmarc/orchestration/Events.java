@@ -1,4 +1,4 @@
-package za.co.gedmarc;
+package za.co.gedmarc.orchestration;
 
 import com.google.inject.Inject;
 import io.smallrye.mutiny.Uni;
@@ -28,7 +28,7 @@ public final class Events {
         this.vertx = vertx;
     }
 
-    Uni<Void> start() {
+    public Uni<Void> start() {
         return Uni.createFrom().emitter(signal -> {
             lifecycle = signal;
             trigger();
@@ -76,7 +76,7 @@ public final class Events {
         }
     }
 
-    synchronized void stop() {
+    public synchronized void stop() {
         closing = true;
         if (console != null) console.cancel();
         if (!active && lifecycle != null) lifecycle.complete(null);

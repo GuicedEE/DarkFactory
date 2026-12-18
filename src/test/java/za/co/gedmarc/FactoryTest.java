@@ -1,5 +1,20 @@
 package za.co.gedmarc;
 
+import za.co.gedmarc.client.Api;
+import za.co.gedmarc.client.RestClients;
+import za.co.gedmarc.config.Config;
+import za.co.gedmarc.config.Harness;
+import za.co.gedmarc.config.Models;
+import za.co.gedmarc.delivery.Delivery;
+import za.co.gedmarc.delivery.Workspace;
+import za.co.gedmarc.execution.Blocked;
+import za.co.gedmarc.execution.Commands;
+import za.co.gedmarc.execution.HarnessRunner;
+import za.co.gedmarc.execution.ProcessOutput;
+import za.co.gedmarc.history.History;
+import za.co.gedmarc.history.Usage;
+import za.co.gedmarc.orchestration.Factory;
+
 import io.vertx.core.Vertx;
 import io.vertx.junit5.*;
 import io.smallrye.mutiny.Uni;
@@ -99,18 +114,19 @@ class FactoryTest {
         assertEquals(Harness.Claude,team.harnessFor(team.agents().getLast(),config.harness()));
         for (var agent : team.agents()) {
             Harness harness = team.harnessFor(agent,config.harness());
-            var direct = harness.command(agent,false);
+            var runner = new HarnessRunner(harness);
+            var direct = runner.command(agent,false);
             assertEquals(harness.getExecutableCLI(),direct.getFirst());
             assertTrue(direct.contains(agent.model().modelName()));
-            var windows = harness.command(agent,true);
+            var windows = runner.command(agent,true);
             assertEquals(List.of("wsl.exe","--shell-type","login","--"),windows.subList(0,4));
             assertEquals(direct,windows.subList(4,windows.size()));
         }
         assertThrows(tools.jackson.databind.DatabindException.class, () -> Config.parse(json.put("harness","Claude").encode()));
         assertThrows(tools.jackson.databind.DatabindException.class, () -> Config.parse(json.put("harness","unknown").encode()));
         var result = new JsonObject().put("type","result").put("status","done").put("summary","{\"approved\":true}");
-        assertTrue(Harness.Freehand.response(new Commands.Result(0,result.encode())).getBoolean("approved"));
-        assertThrows(Delivery.Blocked.class, () -> Harness.Codex.response(new Commands.Result(1,"")));
+        assertTrue(new HarnessRunner(Harness.Freehand).response(new Commands.Result(0,result.encode())).getBoolean("approved"));
+        assertThrows(Blocked.class, () -> new HarnessRunner(Harness.Codex).response(new Commands.Result(1,"")));
     }
 
     @Test void usageAndCost() {
@@ -145,8 +161,8 @@ class FactoryTest {
         String claude = new JsonObject().put("type","result").put("result",answer).encode();
         assertEquals("item.completed agent_message",ProcessOutput.event(codex));
         assertEquals("result",ProcessOutput.event(claude));
-        assertEquals(answer,Harness.Codex.response(new Commands.Result(0,codex)).encode());
-        assertEquals(answer,Harness.Claude.response(new Commands.Result(0,claude)).encode());
+        assertEquals(answer,new HarnessRunner(Harness.Codex).response(new Commands.Result(0,codex)).encode());
+        assertEquals(answer,new HarnessRunner(Harness.Claude).response(new Commands.Result(0,claude)).encode());
         String log = ProcessOutput.redact("https://user:secret@github.com/repo token=sensitive Bearer abc key-value",
             List.of("key-value"));
         assertFalse(log.contains("secret") || log.contains("sensitive") || log.contains("abc") || log.contains("key-value"));
@@ -155,7 +171,7 @@ class FactoryTest {
     @Test void harnessStdin(VertxTestContext test) throws Exception {
         var prompt = new JsonObject().put("advice","quotes ' $HOME & spaces").encode();
         Files.writeString(directory.resolve("marker.txt"),"checkout:");
-        var command = Harness.launch(java.io.File.separatorChar=='\\',List.of("cat","marker.txt","-"));
+        var command = HarnessRunner.launch(java.io.File.separatorChar=='\\',List.of("cat","marker.txt","-"));
         Commands.run(directory,command,30,false,prompt,Map.of(),"stdin-test").subscribe().with(
             result -> test.verify(() -> {
                 assertEquals(0,result.exit());
@@ -191,8 +207,8 @@ class FactoryTest {
 
     @Test void scope() {
         var files = new JsonObject().put("README.md","before");
-        assertThrows(Delivery.Blocked.class,() -> Workspace.validate(files,files));
-        assertThrows(Delivery.Blocked.class,() -> Workspace.validate(files,new JsonObject().put("other","bad")));
+        assertThrows(Blocked.class,() -> Workspace.validate(files,files));
+        assertThrows(Blocked.class,() -> Workspace.validate(files,new JsonObject().put("other","bad")));
         Workspace.validate(files,new JsonObject().put("README.md","after"));
         assertTrue(Delivery.githubOrigin("GuicedEE/Example","git@github.com:GuicedEE/Example.git"));
         assertFalse(Delivery.githubOrigin("GuicedEE/Example","https://github.com/Other/Example.git"));

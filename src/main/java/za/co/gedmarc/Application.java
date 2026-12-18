@@ -1,5 +1,9 @@
 package za.co.gedmarc;
 
+import za.co.gedmarc.history.History;
+import za.co.gedmarc.orchestration.Events;
+import za.co.gedmarc.orchestration.Factory;
+
 import com.google.inject.Inject;
 import com.guicedee.client.IGuiceContext;
 import com.guicedee.client.services.lifecycle.*;

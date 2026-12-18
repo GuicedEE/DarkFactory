@@ -1,25 +1,26 @@
-package za.co.gedmarc;
+package za.co.gedmarc.history;
 
 import io.smallrye.mutiny.Uni;
 import io.vertx.core.json.JsonObject;
 import io.vertx.sqlclient.*;
 import org.apache.logging.log4j.LogManager;
 import java.util.UUID;
-import static za.co.gedmarc.Config.*;
+import static za.co.gedmarc.config.Config.*;
 
-record History(@com.google.inject.name.Named("factory-history") SqlClient pool) {
-    @com.google.inject.Inject History {}
+public record History(@com.google.inject.name.Named("factory-history") SqlClient pool) {
+    @com.google.inject.Inject public History {}
 
-    Uni<Void> close() {
+    public Uni<Void> close() {
         return Uni.createFrom().completionStage(() -> pool.close().toCompletionStage());
     }
 
-    enum State { SCANNED, CLAIMED, STARTED, FINISHED, REVIEWED, REJECTED, CHECKED_OUT, EDITED, TESTING, TESTED, COMMITTED, PUSHED, VERIFIED, REPORTED, FAILED }
-    record Run(UUID id, Orchestrator team, Api.Issue issue) {
-        Run(Orchestrator team, Api.Issue issue) { this(UUID.randomUUID(), team, issue); }
+    public enum State { SCANNED, CLAIMED, STARTED, FINISHED, REVIEWED, REJECTED, CHECKED_OUT, EDITED, TESTING, TESTED, COMMITTED, PUSHED, VERIFIED, REPORTED, FAILED }
+    public record Issue(String key, String title, String body, String revision, long item, JsonObject field) {}
+    public record Run(UUID id, Orchestrator team, Issue issue) {
+        public Run(Orchestrator team, Issue issue) { this(UUID.randomUUID(), team, issue); }
     }
 
-    Uni<Void> initialize() {
+    public Uni<Void> initialize() {
         return Uni.createFrom().completionStage(() -> pool.query("""
             CREATE TABLE IF NOT EXISTS factory_history (
                 event_id uuid primary key default gen_random_uuid(),
@@ -57,7 +58,7 @@ record History(@com.google.inject.name.Named("factory-history") SqlClient pool) 
             """).execute().toCompletionStage()).replaceWithVoid();
     }
 
-    Uni<Boolean> recordEvent(Run run, Agent agent, State state, JsonObject detail) {
+    public Uni<Boolean> recordEvent(Run run, Agent agent, State state, JsonObject detail) {
         var issue = run.issue();
         String key = issue == null ? null : issue.key();
         String name = agent == null ? null : agent.name();

@@ -1,24 +1,28 @@
-package za.co.gedmarc;
+package za.co.gedmarc.config;
 
 import java.net.URI;
 import java.math.BigDecimal;
 import java.util.*;
 import tools.jackson.databind.json.JsonMapper;
 
-record Config(String databaseEnv, String githubTokenEnv, Harness harness, int maxIssues,
+public record Config(String databaseEnv, String githubTokenEnv, Harness harness, int maxIssues,
               int maxAgents, List<Orchestrator> orchestrators) {
-    enum Mode { MONITOR, RUN }
-    enum Role { ADVISOR, IMPLEMENTER, REVIEWER }
-    record Rates(BigDecimal input, BigDecimal cached, BigDecimal cacheWrite, BigDecimal output) {
-        Rates {
+    public static final String OPENAI = "https://api.openai.com/v1";
+    public static final String ANTHROPIC = "https://api.anthropic.com/v1";
+    public static final String LOCAL = "http://localhost:8080";
+
+    public enum Mode { MONITOR, RUN }
+    public enum Role { ADVISOR, IMPLEMENTER, REVIEWER }
+    public record Rates(BigDecimal input, BigDecimal cached, BigDecimal cacheWrite, BigDecimal output) {
+        public Rates {
             if (input == null || output == null || input.signum()<0 || output.signum()<0 ||
                 (cached != null && cached.signum()<0) || (cacheWrite != null && cacheWrite.signum()<0))
                 throw new IllegalArgumentException("Expected nonnegative USD rates per million tokens");
         }
     }
-    record Agent(String name, Role role, Harness harness, Models.Providers provider, String endpoint, String keyEnv,
+    public record Agent(String name, Role role, Harness harness, Models.Providers provider, String endpoint, String keyEnv,
                  Models model, Models.Effort effort, String instructions, Rates usdPerMillion) {
-        Agent {
+        public Agent {
             required(name, instructions);
             if (model == null) model = Models.Astra63;
             if (effort == null) effort = Models.Effort.Light;
@@ -27,9 +31,9 @@ record Config(String databaseEnv, String githubTokenEnv, Harness harness, int ma
             if (provider != model.provider())
                 throw new IllegalArgumentException("Model " + model + " requires provider " + model.provider());
             if (endpoint == null) endpoint = switch (provider) {
-                case ChatGPT -> RestClients.OPENAI + "/chat/completions";
-                case Claude -> RestClients.ANTHROPIC + "/messages";
-                case Local -> RestClients.LOCAL + "/v1/chat/completions";
+                case ChatGPT -> Config.OPENAI + "/chat/completions";
+                case Claude -> Config.ANTHROPIC + "/messages";
+                case Local -> Config.LOCAL + "/v1/chat/completions";
             };
             URI uri = URI.create(endpoint);
             if (uri.getHost() == null || uri.getUserInfo() != null ||
@@ -38,18 +42,18 @@ record Config(String databaseEnv, String githubTokenEnv, Harness harness, int ma
                 throw new IllegalArgumentException("Expected HTTPS or loopback model endpoint");
         }
     }
-    record TestPlan(List<String> command, int timeoutSeconds) {
-        TestPlan {
+    public record TestPlan(List<String> command, int timeoutSeconds) {
+        public TestPlan {
             command = List.copyOf(command);
             if (command.isEmpty() || timeoutSeconds < 1 || timeoutSeconds > 86400)
                 throw new IllegalArgumentException("Configure a test command and timeout");
             required(command.getFirst());
         }
     }
-    record Orchestrator(String name, String organization, int project, Mode mode, Harness harness, String label, int concurrency,
+    public record Orchestrator(String name, String organization, int project, Mode mode, Harness harness, String label, int concurrency,
                         boolean updateGitHub, Map<String,String> workspaces, Map<String,TestPlan> tests,
                         List<Agent> agents, Map<String,List<String>> files) {
-        Orchestrator {
+        public Orchestrator {
             required(name, organization, label);
             if (!organization.matches("[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*") || organization.length()>39)
                 throw new IllegalArgumentException("Invalid GitHub organization");
@@ -92,18 +96,18 @@ record Config(String databaseEnv, String githubTokenEnv, Harness harness, int ma
                 && !repository.endsWith("/.") && !repository.contains("..");
         }
 
-        String scopedRepository(String repository) {
+        public String scopedRepository(String repository) {
             return validRepository(organization,repository) ? organization + repository.substring(organization.length()) : null;
         }
 
-        String projectPath() { return "/orgs/" + organization + "/projectsV2/" + project; }
+        public String projectPath() { return "/orgs/" + organization + "/projectsV2/" + project; }
 
-        Harness harnessFor(Agent agent, Harness factoryDefault) {
+        public Harness harnessFor(Agent agent, Harness factoryDefault) {
             if (agent.harness() != null) return agent.harness();
             return harness != null ? harness : factoryDefault;
         }
     }
-    Config {
+    public Config {
         required(databaseEnv, githubTokenEnv);
         orchestrators = List.copyOf(orchestrators);
         var owners = new HashMap<String,String>();
@@ -130,7 +134,7 @@ record Config(String databaseEnv, String githubTokenEnv, Harness harness, int ma
             orchestrators.stream().map(team -> team.projectPath().toLowerCase(Locale.ROOT)).distinct().count()!=orchestrators.size())
             throw new IllegalArgumentException("Check limits and unique project assignments");
     }
-    static Config parse(String json) {
+    public static Config parse(String json) {
         return JsonMapper.builder().enable(tools.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
             .enable(tools.jackson.databind.cfg.EnumFeature.FAIL_ON_NUMBERS_FOR_ENUMS)
             .build().readValue(json, Config.class);

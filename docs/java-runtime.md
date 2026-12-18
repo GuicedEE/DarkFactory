@@ -2,6 +2,19 @@
 
 The Java 25 entry point uses `GuiceApplication.run`. GuicedEE discovers the factory module, REST endpoint declarations, local event handlers and startup and shutdown hooks through JPMS and classpath service providers. Its Persistence PostgreSQL datasource supplies the named SQL client for atomic history claims. Mutiny coordinates model calls and process completion. The application runs Git and the configured test executable directly.
 
+## Java packages
+
+The root package `za.co.gedmarc` contains the entry point, GuicedEE module, lifecycle hooks and native registration. Its service provider names stay stable.
+
+| Subpackage | Responsibility |
+| --- | --- |
+| `config` | JSON records, validation, model and harness selection |
+| `orchestration` | Refresh events, issue dispatch and agent phases |
+| `client` | GuicedEE REST clients, GitHub operations and model requests |
+| `execution` | CLI harnesses, subprocesses, logging and concurrency limits |
+| `delivery` | Workspace checks, edits, tests, commits and push verification |
+| `history` | PostgreSQL events, call traces, usage and costs |
+
 ## Start
 
 Use an existing PostgreSQL database with permission to create tables and indexes. GuicedEE `Environment` resolves the names configured by `databaseEnv`, `githubTokenEnv` and `keyEnv` from JVM system properties or environment variables. Set `DARK_FACTORY_DATABASE_URL` to a PostgreSQL URI. Supply `GITHUB_TOKEN` for private projects or authenticated rate limits. The application reads Projects and Issues. RUN teams with `updateGitHub` enabled also need write access to those resources. Anonymous requests are suitable for a single public scan. Each scan needs at least two REST calls per project.

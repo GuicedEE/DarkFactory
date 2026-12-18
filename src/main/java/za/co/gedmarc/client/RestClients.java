@@ -1,4 +1,6 @@
-package za.co.gedmarc;
+package za.co.gedmarc.client;
+
+import za.co.gedmarc.config.Config;
 
 import com.google.inject.Inject;
 import com.google.inject.name.Named;
@@ -10,10 +12,6 @@ import io.vertx.core.json.JsonObject;
 import java.util.Map;
 
 public final class RestClients {
-    public static final String OPENAI = "https://api.openai.com/v1";
-    public static final String ANTHROPIC = "https://api.anthropic.com/v1";
-    public static final String LOCAL = "http://localhost:8080";
-
     @Inject @Named("factory.github.read")
     @Endpoint(url="https://api.github.com", options=@EndpointOptions(followRedirects=false,readTimeout=30000))
     private RestClient<byte[],String> read;
@@ -29,7 +27,7 @@ public final class RestClients {
     private RestClient<byte[],String> comment;
 
     @Inject @Named("factory.model")
-    @Endpoint(url=OPENAI+"/chat/completions",method="POST",
+    @Endpoint(url=Config.OPENAI+"/chat/completions",method="POST",
         options=@EndpointOptions(followRedirects=false,readTimeout=120000))
     private RestClient<byte[],String> model;
 
