@@ -12,6 +12,10 @@ public final class ProjectReflection implements ReflectionPolicy {
         var members = new ArrayList<IntrospectMember>();
         if (type != null && type.name().equals("com.jwebmp.core.base.angular.client.DynamicData"))
             members.addAll(type.declaredFields());
+        if (type != null && type.name().equals("probe.ProbeRecord")) {
+            members.addAll(type.declaredFields());
+            members.addAll(type.declaredMethods());
+        }
         return members;
     }
 

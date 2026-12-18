@@ -15,6 +15,7 @@ cp = [
     w / "angular-render/target/classes",
     Path("target/classes"),
     suite / "GuicedEE/client/target/classes", suite / "JWebMP/core/target/classes",
+    suite / "JWebMP/plugins/tsclient/target/classes",
     suite / "JWebMP/plugins/angular/target/classes",
 ]
 for directory in cp:
@@ -41,6 +42,7 @@ subprocess.run(["javac", "@"+str(opts), "-proc:none", "-d", classes, *Path("tool
 services = classes / "META-INF/services"
 services.mkdir(parents=True, exist_ok=True)
 (services / "com.guicedee.client.services.IGuiceDiscovery").write_text("probe.ProbeRoute$Registration\n")
+(services / "com.jwebmp.core.base.angular.services.AngularResourceProvider").write_text("probe.ProbeRoute$Registration\n")
 (services / "org.teavm.extension.spi.reflection.ReflectionPolicy").write_text("ProjectReflection\n")
 (services / "org.teavm.vm.spi.TeaVMPlugin").write_text("ProjectPlatform\n")
 (services / "org.teavm.classlib.ResourceSupplier").write_text("ProjectPlatform\n")

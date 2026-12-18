@@ -63,8 +63,8 @@ public final class ProjectPlatform implements TeaVMPlugin, org.teavm.classlib.Re
                                                                         Class.class,
                                                                         Class.class)
                                                                 : new MethodReference(
-                                                                        WasiSupport.class,
-                                                                        "records",
+                                                                        java.lang.reflect.RecordComponent.class,
+                                                                        "of",
                                                                         Class.class,
                                                                         java.lang.reflect
                                                                                                 .RecordComponent
@@ -156,20 +156,10 @@ public final class ProjectPlatform implements TeaVMPlugin, org.teavm.classlib.Re
                                                 && Set.of("instance", "getContext", "getLoader")
                                                         .contains(name)
                                         || owner.equals("com.guicedee.guicedinjection.GuiceContext")
-                                        || owner.equals("java.lang.reflect.RecordComponent")
-                                        || owner.endsWith(".RecordDataTypeFactory")
                                         || owner.startsWith(
                                                 "tools.jackson.core.internal.shaded.fdp.")
-                                        || owner.endsWith(".AngularTranslationConfiguration")
-                                                && Set.of("append", "write").contains(name)
-                                                && m.getParameterTypes().length > 0
-                                                && name.equals("write")
                                         || owner.startsWith("io.github.classgraph.")
-                                        || owner.equals("com.guicedee.client.utils.ClassLoading")
-                                        || owner.endsWith(".AngularApplicationToolchain")
-                                                && m.getDescriptor()
-                                                        .toString()
-                                                        .contains("Ljava/nio/file/Path;")) {
+                                        || owner.equals("com.guicedee.client.utils.ClassLoading")) {
                                     var e = ProgramEmitter.create(m, context.getHierarchy());
                                     if (name.equals("<clinit>")) e.exit();
                                     else

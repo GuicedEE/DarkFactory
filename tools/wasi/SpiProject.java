@@ -10,10 +10,12 @@ public final class SpiProject {
         za.co.gedmarc.web.MonitorResources.configureAssets();
         System.out.println("Starting SPI discovery");
         if (Discovery.scanResult() != null
+                || !TypeScriptCompiler.getAllAppsClasses().contains(probe.FeatureApp.class)
                 || !TypeScriptCompiler.getAllAppsClasses().contains(MonitorApplication.class))
             throw new AssertionError("SPI discovery failed");
         System.out.println("Discovered MonitorApplication");
         new TypeScriptCompiler(new MonitorApplication()).compileApp();
+        new TypeScriptCompiler(new probe.FeatureApp()).compileApp();
         System.out.println("SPI_COMPILE_APP_COMPLETE");
     }
 }

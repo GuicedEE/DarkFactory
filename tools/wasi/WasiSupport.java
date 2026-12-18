@@ -33,11 +33,6 @@ public final class WasiSupport {
         return java.lang.reflect.Array.newInstance(component, 0).getClass();
     }
 
-    public static java.lang.reflect.RecordComponent[] records(Class<?> type) {
-        throw new UnsupportedOperationException(
-                "Record reflection is unavailable for " + type.getName());
-    }
-
     private static final String GUICE = "com.guicedee.client.IGuiceContext";
     private static final String FILES = "org.apache.commons.io.FileUtils";
     private static final String IO = "org.apache.commons.io.IOUtils";
@@ -69,6 +64,7 @@ public final class WasiSupport {
 
     @Bridge(GUICE)
     public static Object get(Class<?> c) {
+        if (c == probe.FeatureApp.class) return new probe.FeatureApp();
         if (c == probe.ProbeRoute.class) return new probe.ProbeRoute();
         if (c == AnnotationHelper.class) return AnnotationHelper.instance;
         if (c == EnvironmentModule.class)
