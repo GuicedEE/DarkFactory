@@ -34,6 +34,8 @@ mvn -Pnative native:compile
 .\target\darkfactory.exe factory.example.json
 ```
 
+For an executable SPI compiler test with translation export, applicationOnly and record models, follow the [native verification guide](../tools/native/README.md).
+
 The example monitors GuicedEE project 13. Omit `--once` to keep the application running. Startup reconciles the configured projects once. Enter `refresh` in the console or send a local Vert.x event to `darkfactory.refresh` to pick up external edits. Enter `stop` to drain work and exit. Project refresh uses no periodic queries or GitHub webhooks. Supply a private `factory.json` for the no-argument launch. Restart to load changes. GuicedEE controls console and file logging. Set `GUICEDEE_LOG_LEVEL=INFO` to see project, run, issue, agent and state. The application keeps prompts, responses and credentials out of progress messages.
 
 ## Watch process output
