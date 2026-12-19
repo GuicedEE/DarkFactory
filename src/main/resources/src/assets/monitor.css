@@ -1,0 +1,111 @@
+body { margin:0 }
+.factory {
+  --ink:#132e2d; --muted:#546e6c; --edge:#dbe6e2; --accent:#087860;
+  --wa-font-family-body:"Segoe UI",system-ui,sans-serif;
+  background:linear-gradient(165deg,#e2f2eb,transparent 440px),#f4f7f6;
+  color:var(--ink); font:15px/1.5 var(--wa-font-family-body);
+  min-height:100vh; font-variant-numeric:tabular-nums;
+}
+.factory * { box-sizing:border-box }
+.factory :is(.brand,.mast,.caption,.tools,.notice,.sections,.event) {
+  display:flex; align-items:center; gap:12px;
+}
+.factory .mast {
+  background:#0b302f; color:white; padding:18px max(5vw,calc(50% - 660px));
+  border-bottom:3px solid #89dda7;
+}
+.factory .wordmark { font-size:20px; font-weight:700; letter-spacing:-.6px }
+.factory .brand wa-icon { font-size:28px; --fa-primary-color:#abecae; --fa-secondary-color:#4bc8ab }
+.factory .stamp { margin-left:auto; font-size:13px; color:#c6e6db }
+.factory .workspace { width:min(90%,1320px); margin:auto; padding:38px 0 60px }
+.factory :is(.eyebrow,.overline) { font-size:11px; letter-spacing:1.6px; font-weight:750; color:var(--accent); text-transform:uppercase }
+.factory .heading { font:700 clamp(30px,4vw,42px)/1.25 var(--wa-font-family-body); letter-spacing:-1.6px; margin:6px 0 }
+.factory .sub { color:var(--muted); font-size:13px }
+.factory .metrics { display:grid; grid-template-columns:repeat(4,1fr); gap:16px; margin:25px 0 32px }
+.factory wa-card { display:block; min-width:0; --spacing:22px }
+.factory wa-card::part(base), .factory .records, .factory .notice {
+  background:white; border:1px solid var(--edge); border-radius:18px;
+  box-shadow:0 5px 14px #16362c06,0 2px 3px #16362c06;
+}
+.factory .metric { --tint:#dcf6e6; --tone:#06714c }
+.factory .metric:nth-child(2) { --tint:#e6f0ff; --tone:#275fb4 }
+.factory .metric:nth-child(3) { --tint:#eeeafa; --tone:#7240ab }
+.factory .metric:nth-child(4) { --tint:#fff4d7; --tone:#98600c }
+.factory .metric wa-icon {
+  --fa-primary-color:var(--tone); --fa-secondary-color:var(--tone); --fa-secondary-opacity:.55;
+  background:var(--tint); font-size:20px; padding:9px; box-sizing:content-box; border-radius:12px;
+}
+.factory .label,.factory .name { font-weight:600 }
+.factory .value { font-size:clamp(24px,2.4vw,34px); letter-spacing:-1px; font-weight:700; margin-top:10px; overflow-wrap:anywhere }
+.factory .tools { flex-wrap:wrap; margin-bottom:16px }
+.factory .sections { gap:5px; margin-right:auto }
+.factory wa-button::part(base) { border-radius:10px }
+.factory wa-button[aria-pressed=true]::part(base) { color:white; background:#116650; border-color:#116650 }
+.factory .split { display:grid; grid-template-columns:minmax(320px,36%) 1fr; gap:20px; align-items:start }
+.factory .overline { padding:20px 0 15px }
+.factory .records .overline { padding-left:20px }
+.factory .records { overflow:hidden }
+.factory .scroll,.factory .timeline { max-height:60vh; overflow:auto }
+.factory .record {
+  text-align:left; cursor:pointer; width:100%; display:grid; align-items:center; gap:5px 10px;
+  grid-template-columns:1fr auto; border:none; border-top:1px solid var(--edge);
+  background:white; color:inherit; padding:16px 20px; font:inherit;
+}
+.factory .record:hover { background:#f4faf7 }
+.factory .record[aria-pressed=true] { background:#e3f6ed; box-shadow:inset 4px 0 var(--accent) }
+.factory .record:focus-visible { outline:2px solid var(--accent); outline-offset:-3px }
+.factory .record .sub { grid-column:1/-1 }
+.factory :is(.name,.title,.datum,.link) { overflow-wrap:anywhere; min-width:0 }
+.factory .title { font-size:22px; margin:0; letter-spacing:-.6px; flex:1 }
+.factory .link { display:inline-block; margin-top:12px; color:var(--accent); font-weight:600 }
+.factory .facts { display:grid; grid-template-columns:repeat(3,1fr); gap:0 16px }
+.factory .fact { margin-top:14px; padding-top:10px; border-top:1px solid var(--edge); min-width:0 }
+.factory .datum { font:14px/1.65 Consolas,monospace }
+.factory .event { padding:10px 4px; border-top:1px solid var(--edge) }
+.factory .description { flex:1; min-width:0 }
+.factory .mark { background:var(--accent); width:8px; height:8px; border-radius:50%; box-shadow:0 0 0 4px #dff4ec }
+.factory .notice { padding:22px; margin-top:20px }
+@media(max-width:900px) {
+  .factory .metrics { grid-template-columns:repeat(2,1fr); gap:10px }
+  .factory .split { grid-template-columns:100% }
+  .factory .scroll { max-height:260px }
+  .factory .sections { width:100% }
+  .factory wa-input { flex:1; min-width:0 }
+}
+@media(max-width:560px) {
+  .factory .stamp { display:none }
+  .factory .brand { margin-right:auto }
+  .factory .workspace { padding-top:24px }
+  .factory .metrics { margin:18px 0 }
+  .factory wa-card { --spacing:13px }
+  .factory .caption { gap:6px; font-size:13px }
+  .factory .metric wa-icon { font-size:16px; padding:5px }
+  .factory .facts { grid-template-columns:repeat(2,1fr) }
+  .factory wa-button::part(base) { font-size:13px; padding-inline:10px }
+  .factory .title { font-size:18px }
+}
+.factory .record { height:auto; white-space:normal; border-radius:0; justify-items:start }
+.factory .record wa-badge { justify-self:end }
+.factory wa-card { background:white; border:1px solid var(--edge); border-radius:18px; box-shadow:0 4px 12px #16362c06 }
+.factory .title { font-family:inherit }
+.factory wa-button[aria-pressed=false]::part(base) { background:white; border:1px solid #c5d9d2; color:#284740 }
+.factory .mast wa-button::part(base) { color:#13352d; background:#abefca; border-color:transparent }
+.factory .event wa-button::part(base) { color:#086650; background:#e7f6f1; border-color:transparent }
+.factory wa-button:hover::part(base) { filter:brightness(.93) }
+.factory .mix { margin:-12px 0 30px; display:grid; grid-template-columns:auto 1fr; gap:10px 18px; align-items:center }
+.factory .spectrum,.factory .legend { display:flex; gap:3px }
+.factory .band,.factory .key { --series:#17806d }
+.factory :is(.band,.key):nth-child(2) { --series:#527fca }
+.factory :is(.band,.key):nth-child(3) { --series:#936ac5 }
+.factory :is(.band,.key):nth-child(4) { --series:#d89037 }
+.factory :is(.band,.key):nth-child(5) { --series:#53bcb1 }
+.factory :is(.band,.key):nth-child(6) { --series:#d36773 }
+.factory .band { background:var(--series); height:10px; border-radius:3px }
+.factory .legend { grid-column:2; flex-wrap:wrap; gap:6px 16px }
+.factory .key { height:auto; border:0; padding:0; color:var(--ink); background:none; cursor:pointer; font:600 12px/1.6 var(--wa-font-family-body) }
+.factory .key::before { content:""; background:var(--series); width:9px; height:9px; border-radius:50%; display:inline-block; margin-right:6px }
+.factory .key:hover { text-decoration:underline }
+@media(max-width:560px) {
+  .factory .mix { margin:0 0 16px }
+  .factory .legend { grid-column:1/-1 }
+}

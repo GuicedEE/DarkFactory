@@ -19,6 +19,9 @@ module darkfactory {
         requires com.guicedee.rest.client;
         requires com.guicedee.persistence;
         requires io.vertx.web.client;
+        requires com.guicedee.vertx.web;
+        requires io.vertx.web;
+        provides com.guicedee.vertx.web.spi.VertxRouterConfigurator with za.co.gedmarc.web.MonitorRouter;
         provides com.guicedee.client.services.IGuiceDiscovery with za.co.gedmarc.FactoryModule;
         provides com.guicedee.client.services.lifecycle.IGuiceModule with za.co.gedmarc.FactoryModule;
         provides com.guicedee.client.services.lifecycle.IGuicePostStartup with za.co.gedmarc.Application;

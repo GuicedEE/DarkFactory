@@ -8,6 +8,7 @@ import com.jwebmp.core.base.servlets.enumarations.DevelopmentEnvironments;
 import com.jwebmp.core.enumerations.CacheControl;
 
 @TsDevDependency(value = "@angular/compiler", version = "^22.0.0")
+@com.jwebmp.core.base.angular.client.annotations.angularconfig.NgStyleSheet("public/monitor.css")
 @NgApp(value = "darkfactory", bootComponent = MonitorBoot.class)
 public class MonitorApplication extends NGApplication<MonitorApplication> {
     @Override

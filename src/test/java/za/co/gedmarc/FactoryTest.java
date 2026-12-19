@@ -388,6 +388,24 @@ class FactoryTest {
                 .chain(() -> new Factory(config,api,history,delivery).reconcile()
                     .onFailure().recoverWithUni(error -> success ? Uni.createFrom().failure(error) : Uni.createFrom().voidItem()))
                 .chain(() -> new Factory(config,api,history,delivery).reconcile())
+                .chain(() -> Uni.createFrom().completionStage(() ->
+                    za.co.gedmarc.web.MonitorRouter.snapshot(history).toCompletionStage()))
+                .invoke(payload -> {
+                    var snapshot = new JsonObject(payload);
+                    var events = snapshot.getJsonArray("events");
+                    var attempts = snapshot.getJsonArray("calls");
+                    assertTrue(events.size() <= 500 && attempts.size() <= 500);
+                    assertTrue(events.stream().map(JsonObject.class::cast)
+                        .anyMatch(e -> "SCANNED".equals(e.getString("state")) && e.getInteger("items") != null));
+                    assertTrue(attempts.stream().map(JsonObject.class::cast)
+                        .anyMatch(c -> revision.equals(c.getString("revision")) && Objects.equals(c.getInteger("tokens_in"),50)));
+                    for (var rows : List.of(events, attempts)) {
+                        for (var row : rows) {
+                            var fields = ((JsonObject)row).fieldNames();
+                            assertTrue(Collections.disjoint(fields,List.of("input","output","stderr","error","detail","usage")));
+                        }
+                    }
+                })
                 .chain(() -> Commands.git(directory,"branch","--show-current"))
                 .invoke(branch -> assertEquals("working",branch))
                 .chain(() -> Commands.git(directory,"diff","--cached","--name-only"))
