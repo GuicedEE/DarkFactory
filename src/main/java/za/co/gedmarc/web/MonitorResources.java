@@ -13,7 +13,13 @@ public final class MonitorResources implements AngularResourceProvider, IPageCon
     private static final String ROOT = "/webawesome/";
     private static final String THEME = "wa-light wa-theme-mellow wa-palette-natural wa-brand-green";
 
+    private static final String KIT = Environment.getSystemPropertyOrEnvironment("FACTORY_WEB_AWESOME_KIT", "").trim();
+
     public static void configureAssets() {
+        if (!KIT.isEmpty() && !KIT.matches("[a-zA-Z0-9]+")) {
+            throw new IllegalArgumentException("FACTORY_WEB_AWESOME_KIT must be a browser kit code");
+        }
+        WebAwesomePageConfigurator.setWaKitCode(KIT);
         System.setProperty("jwebmp.outputDirectory",
             Environment.getSystemPropertyOrEnvironment("jwebmp.outputDirectory","webroot"));
         WebAwesomePageConfigurator.setBasePath(ROOT);
@@ -24,6 +30,8 @@ public final class MonitorResources implements AngularResourceProvider, IPageCon
     }
 
     @Override public IPage<?> configure(IPage<?> page) {
+        // The hosted loader sets the theme and the linked Font Awesome kit itself.
+        if (!KIT.isEmpty()) return page;
         page.addAttribute("data-webawesome",ROOT);
         page.addAttribute("class",THEME);
         if (page.getHead().getChildren().stream().anyMatch(child ->

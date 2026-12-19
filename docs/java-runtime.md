@@ -168,6 +168,14 @@ Pop-Location
 
 The junctions expose the local UWE installation under `public` and `dist/jwebmp/browser`. Run the script again after rebuilding. Override `-InstallParts` for another location. On Unix link `webawesome` and `fontawesome` in both directories to the Web Awesome distribution and Font Awesome SVG directory respectively. Keep licensed assets outside Git. Angular may warn about external theme styles during CSS inlining. The browser loads them from the local links.
 
+### Hosted kits
+
+For a hosted build, set `FACTORY_WEB_AWESOME_KIT` to the Web Awesome browser kit code before generating Angular. Link the Font Awesome kit in the Web Awesome kit settings. The generated page loads that single kit, which supplies the theme and icon library. Skip the local junctions and build in a separate output directory without linked licensed assets. The kit code is visible to browsers. Never supply a package token or private key.
+
+Use `localhost` for local kit previews. The linked Font Awesome service returned 403 for the numeric loopback origin during verification. Check that the intended hostname is allowed by both kits before going live. To return to local assets, unset the variable, regenerate and rebuild.
+
+### Running the monitor
+
 Start the application without `--once` and open the configured HTTP port. The dashboard reads `GET /api/monitor/history` on load and on Refresh. This does not trigger a reconciliation. History access defaults to HTTP 403. Set `FACTORY_MONITOR_ENABLED=true` only on a private installation or behind an authenticated gateway. The switch enables the endpoint for anyone who can reach the server. It provides no authentication. Keep the application port private and require operator access to the whole origin before hosting at `factory.guiced.net`. Manage certificates and licensed asset credentials outside this checkout.
 
 The scorecards cover the latest 500 events and 500 calls independently across configured projects. Counts and timelines may omit older activity. Known cost combines priced calls, including estimates. Inspect a call for its cost source, token counts, timing and result. Raw prompts, outputs, standard error, event detail and provider usage documents stay in PostgreSQL.
