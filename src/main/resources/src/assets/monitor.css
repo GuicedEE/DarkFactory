@@ -201,3 +201,78 @@ body { margin:0 }
 @media(max-width:780px) {
   .factory .dates label { display:block }
 }
+
+/* Workspace navigation, project selection and scoped insights. */
+.factory .workspace { width:min(96%,1690px) }
+.factory .monitor-layout { display:grid; grid-template-columns:270px minmax(0,1fr); gap:22px; margin-top:24px; align-items:start }
+.factory .tools {
+  background:white; padding:16px; border:1px solid var(--edge); border-radius:18px;
+  position:sticky; top:12px; max-height:calc(100vh - 24px); overflow:auto; display:grid;
+  grid-template-columns:minmax(0,1fr); gap:14px;
+}
+.factory .tools .period { padding:14px 0; border:none; border-block:1px solid var(--edge); border-radius:0; margin:0 }
+.factory .tools .period-tools { gap:10px }
+.factory .tools .presets { width:100%; gap:3px; justify-content:space-between }
+.factory .tools .period wa-button::part(base) { font-size:12px; padding-inline:7px }
+.factory .tools .dates { display:grid; grid-template-columns:1fr; width:100%; gap:6px }
+.factory .tools .dates label { display:flex; justify-content:space-between }
+.factory .tools .dates input { width:160px; margin:0 }
+.factory .tools .zoom { justify-content:space-between; width:100% }
+.factory .tools .brush { height:42px; margin:12px 10px 6px }
+.factory .tools .axis div:nth-child(2) { display:none }
+.factory .tools .bin { min-width:1px }
+.factory .tools .brush { gap:1px }
+.factory .tools :is(.dimensions,.runtime-filters) { display:grid; grid-template-columns:minmax(0,1fr); gap:10px }
+.factory .tools .filter { height:36px }
+.factory .tools wa-input { width:100% }
+.factory .dashboard,.factory .project-focus,.factory .project-list,.factory .graph { min-width:0 }
+.factory .crumb { margin-top:14px; overflow-wrap:anywhere }
+.factory .project-browser { display:grid; grid-template-columns:minmax(275px,32%) minmax(0,1fr); align-items:start; gap:16px }
+.factory .project-list { max-height:82vh; overflow:auto; padding-right:6px; scrollbar-width:thin }
+.factory .project-list > wa-button { width:100%; margin-bottom:10px }
+.factory .project-list .tiles { grid-template-columns:100%; gap:10px }
+.factory .project-tile { gap:8px; padding:15px; width:100% }
+.factory .project-name { font-size:16px }
+.factory .project-tile[aria-pressed=true] { background:#effbf4; border-color:#17806d; box-shadow:inset 4px 0 #17806d }
+.factory .tile-stats { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px }
+.factory .tile-stats .fact { margin:0; padding-top:5px }
+.factory .tile-stats .sub { font-size:11px }
+.factory .tile-stats .datum { font:600 13px/1.45 var(--wa-font-family-body) }
+.factory .project-focus { border:1px solid var(--edge); padding:18px; border-radius:18px; background:white }
+.factory .project-focus .title { font-size:20px; min-width:140px }
+.factory .graphs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin:14px 0 8px }
+.factory .dashboard > .insights .graphs { grid-template-columns:repeat(3,minmax(0,1fr)) }
+.factory .dashboard > .insights { margin-bottom:18px }
+.factory .graph { border-radius:14px; background:#f6faf9; padding:12px; border:1px solid #e1ece8 }
+.factory .graph .name { font-size:14px }
+.factory .graph .amount { font-size:13px; font-weight:600; color:#096450 }
+.factory .graph wa-chart { display:block; width:100%; height:158px; margin-top:8px }
+.factory .graph > .sub { margin-top:5px }
+.factory .shortcut { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:5px; text-align:left; white-space:normal;
+  background:white; width:100%; height:auto; padding:12px 0; color:inherit; font:inherit;
+  cursor:pointer; border:none; border-top:1px solid var(--edge); border-radius:0 }
+.factory .shortcut:hover { color:var(--accent) }
+.factory .shortcut .sub { overflow-wrap:anywhere }
+.factory .markdown { display:block; max-height:420px; overflow:auto; overflow-wrap:anywhere; font-size:14px; padding:4px 0 }
+.factory .markdown[hidden] { display:none }
+.factory .markdown :is(h1,h2,h3,h4) { font-family:inherit; font-size:1.18em; margin:1em 0 .4em }
+.factory .markdown :is(pre,table),.factory pre.body { max-width:100%; overflow:auto; background:#f3f7f6; padding:12px; border-radius:8px }
+.factory .markdown a { color:#096450 }
+@media(max-width:1220px) {
+  .factory .monitor-layout { grid-template-columns:246px minmax(0,1fr); gap:14px }
+  .factory .project-focus .graphs { grid-template-columns:1fr }
+  .factory .dashboard > .insights .graphs { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .factory .metrics { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+@media(max-width:950px) {
+  .factory .monitor-layout { grid-template-columns:100% }
+  .factory .tools { position:static; max-height:none; grid-template-columns:1fr 1fr; overflow:visible }
+  .factory .tools > .tile-top,.factory .tools wa-input { grid-column:1/-1 }
+  .factory .project-focus .graphs { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+@media(max-width:760px) {
+  .factory .project-browser,.factory .tools,.factory .project-focus .graphs,.factory .dashboard > .insights .graphs { grid-template-columns:100% }
+  .factory .project-list { max-height:380px }
+  .factory .project-focus { padding:12px }
+  .factory .tools .dimensions { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}

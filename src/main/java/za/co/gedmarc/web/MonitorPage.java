@@ -9,6 +9,8 @@ import com.jwebmp.webawesome.components.card.WaCard;
 import com.jwebmp.webawesome.components.icon.WaIcon;
 import com.jwebmp.webawesome.components.input.WaInput;
 import com.jwebmp.webawesome.components.spinner.WaSpinner;
+import com.jwebmp.webawesome.components.markdown.WaMarkdown;
+import com.jwebmp.webawesomepro.components.chart.WaChart;
 
 public class MonitorPage extends DivSimple<MonitorPage> {
     private static DivSimple<?> box(String style) {
@@ -42,7 +44,12 @@ public class MonitorPage extends DivSimple<MonitorPage> {
         metric.add(box("caption").add(new WaIcon<>().addAttribute("[name]","m.icon")).add(text("label","{{m.label}}")));
         metric.add(text("value","{{m.value}}")).add(text("sub","{{m.hint}}"));
         var content = new NgIf<>("updated");
-        content.add(box("metrics").add(new NgFor<>("m","archive ? projectMetrics : metrics","m.label").add(metric)));
+        var layout = box("monitor-layout");
+        var dashboard = box("dashboard");
+        layout.add(toolbar()).add(dashboard);
+        content.add(layout);
+        dashboard.add(navigation());
+        dashboard.add(box("metrics").add(new NgFor<>("m","archive ? projectMetrics : metrics","m.label").add(metric)));
         var mix = box("mix");
         mix.add(text("eyebrow","CALL MIX"));
         mix.add(box("spectrum").add(new NgFor<>("part","mix","part.kind")
@@ -50,18 +57,17 @@ public class MonitorPage extends DivSimple<MonitorPage> {
         mix.add(box("legend").add(new NgFor<>("part","mix","part.kind")
             .add(text("key","{{part.kind}}  {{part.count}}").setTag("button")
                 .addAttribute("(click)","open('Calls',part.kind)"))));
-        content.add(new NgIf<>("mix.length && !archive").add(mix));
-        content.add(new MonitorRange());
-        content.add(toolbar());
-        content.add(new NgIf<>("section === 'Projects'").add(projects()));
-        content.add(new NgIf<>("!rows.length").add(text("notice","No matches. Try a wider date range or reset filters.")));
-        content.add(new NgIf<>("selected").add(box("split").add(records()).add(detail())));
+        dashboard.add(new NgIf<>("mix.length && !archive").add(mix));
+
+        dashboard.add(new NgIf<>("section !== 'Projects' && section !== 'Poll audits'").add(charts()));
+        dashboard.add(new NgIf<>("section === 'Projects'").add(projects()));
+        dashboard.add(new NgIf<>("!rows.length").add(text("notice","No matches. Try a wider date range or reset filters.")));
+        dashboard.add(new NgIf<>("selected").add(box("split").add(records()).add(detail())));
         main.add(content);
         add(main);
     }
 
-    private DivSimple<?> toolbar() {
-        var bar = box("tools");
+    private DivSimple<?> navigation() {
         var nav = box("sections").setTag("nav");
         for (String section : new String[]{"Projects","Issues","Runs","Calls","Poll audits"}) {
             var button = new WaButton<>(section).addAttribute("(click)","open('"+section+"')")
@@ -69,10 +75,24 @@ public class MonitorPage extends DivSimple<MonitorPage> {
             if ("Projects".equals(section) || "Runs".equals(section)) nav.add(new NgIf<>("boards.length").add(button));
             else nav.add(button);
         }
-        bar.add(nav);
+        var top=box("topline").add(nav);
+        var heading=box("crumb").add(new WaButton<>("← Projects").addAttribute("(click)","back()"))
+            .add(text("name","#{{board.project}} · {{board.title}}")).add(status("board"));
+        top.add(new NgIf<>("board").add(heading));
+        top.add(new NgIf<>("!board && section === 'Issues' && projectQuery").add(box("crumb")
+            .add(new WaButton<>("← Projects").addAttribute("(click)","back()"))
+            .add(text("name","Projects matching “{{projectQuery}}”"))));
+        return top;
+    }
+
+    private DivSimple<?> toolbar() {
+        var bar = box("tools").setTag("aside").addAttribute("aria-label","Filters");
+        bar.add(box("tile-top").add(text("name","Filters"))
+            .add(new WaButton<>("Reset").addAttribute("(click)","resetFilters()")));
+        bar.add(new MonitorRange());
         bar.add(new WaInput<>().addAttribute("aria-label","Search history").addAttribute("placeholder","Search history…")
             .addAttribute("[ngModel]","query").addAttribute("(ngModelChange)","query = $event; filter()"));
-        bar.add(new WaButton<>("Reset").addAttribute("(click)","resetFilters()"));
+
         var filters = box("dimensions");
         var project = new NgIf<>("section === 'Projects'");
         project.add(choice("groupBy","Group by","[{key:'',text:'Project'},{key:'organization',text:'Organization'},{key:'repository',text:'Repository'}]"));
@@ -86,9 +106,6 @@ public class MonitorPage extends DivSimple<MonitorPage> {
         filters.add(project);
         filters.add(new NgIf<>("section === 'Issues'").add(choice("issueGroup","Group by",
             "[{key:'',text:'None'},{key:'organization',text:'Organization'},{key:'repository',text:'Repository'}]")));
-        var heading=box("crumb").add(new WaButton<>("← Projects").addAttribute("(click)","back()"))
-            .add(text("name","#{{board.project}} · {{board.title}}")).add(status("board"));
-        bar.add(new NgIf<>("board").add(heading));
         bar.add(new NgIf<>("archive").add(filters));
         var runtime = box("runtime-filters").add(choice("projectState","Project state",states));
         runtime.add(new NgIf<>("section !== 'Poll audits'").add(choice("issueState","Issue state",states)));
@@ -115,20 +132,47 @@ public class MonitorPage extends DivSimple<MonitorPage> {
         return text("control",label).setTag("label").setRenderTextBeforeChildren(true).add(select);
     }
 
+    private DivSimple<?> charts() {
+        var graph=box("graph");
+        graph.add(box("tile-top").add(text("name","{{chart.title}}")).add(text("amount","{{chart.summary}}")));
+        graph.add(new NgIf<>("chart.available").add(new WaChart<>().setConfig("chart.config")
+            .addAttribute("[attr.aria-label]","chart.title").addAttribute("[withoutAnimation]","true")));
+        graph.add(new NgIf<>("!chart.available").add(text("sub","No amounts recorded for this selection.")));
+        return box("insights").add(box("graphs").add(new NgFor<>("chart","trends","chart.title").add(graph)))
+            .add(text("sub","{{trends[0]?.interval}} · {{totals.measured}} timed attempts or model calls · Known amounts only, including estimates. — means unavailable."));
+    }
+
     private DivSimple<?> projects() {
         var panel = box("project-list");
+        panel.add(new WaButton<>("All filtered projects").addAttribute("(click)","chooseProject(null)")
+            .addAttribute("[attr.aria-pressed]","!focus"));
         panel.add(text("sub","Issue counts cover the selected dates. Use Active only to hide projects with no activity."));
         var group = box("project-group");
         group.add(text("overline","{{group.key}} · {{group.items.length}}"));
-        var tile=box("project-tile").setTag("button").addAttribute("(click)","openBoard(b)");
+        var tile=box("project-tile").setTag("button").addAttribute("(click)","chooseProject(b)").addAttribute("[attr.aria-pressed]","focus?.key === b.key");
         tile.add(box("tile-top").add(text("sub","{{b.organization}} / #{{b.project}}")).add(status("b")));
         tile.add(text("project-name","{{b.title}}"));
         tile.add(box("ratio").add(box("closed-fill").addAttribute("[style.width.%]","b.percent")));
         tile.add(box("tile-footer").add(text("sub","{{b.open}} open · {{b.closed}} closed"))
             .add(text("action","{{b.matching}} {{b.matching === 1 ? 'issue' : 'issues'}} →")));
+        tile.add(box("tile-stats")
+            .add(fact("Agent time","elapsed(b.stats.seconds)")).add(fact("Errors","b.stats.errors"))
+            .add(fact("Tokens","number(b.stats.tokens)")).add(fact("AIC","number(b.stats.aic)"))
+            .add(fact("USD","money(b.stats.usd)")).add(fact("Blocked","b.stats.blocked")));
         group.add(box("tiles").add(new NgFor<>("b","group.items","b.id").add(tile)));
         panel.add(new NgFor<>("group","groups","group.key").add(group));
-        return panel;
+        var detail=box("project-focus");
+        detail.add(box("tile-top").add(text("title","{{focus?.title || 'All filtered projects'}}").setTag("h2"))
+            .add(new NgIf<>("focus").add(status("focus")))
+            .add(new WaButton<>("View issues").addAttribute("(click)","openBoard(focus)")));
+        detail.add(new NgIf<>("focus?.repo").add(text("sub","{{focus.repo}}")));
+        detail.add(charts());
+        detail.add(text("overline","Recently updated issues"));
+        var shortcut=box("shortcut").setTag("button").addAttribute("(click)","openBoard(focus,r.issue)")
+            .add(text("name","{{r.title}}")).add(status("r")).add(text("sub","{{r.issue}}"));
+        detail.add(new NgFor<>("r","preview","r.node").add(shortcut));
+        detail.add(new NgIf<>("!preview.length").add(text("sub","No issues in this range.")));
+        return box("project-browser").add(panel).add(detail);
     }
 
     private DivSimple<?> records() {
@@ -154,8 +198,12 @@ public class MonitorPage extends DivSimple<MonitorPage> {
         panel.add(text("sub","{{selected.status || selected.state}} · {{selected.entries}} history entries {{selected.archived ? '· Archived' : ''}}"));
         panel.add(new NgIf<>("!evidence").add(text("sub","{{workError || 'Loading history…'}}").addAttribute("role","status")));
         var details = new NgIf<>("evidence");
-        details.add(box("brief").setTag("details").add(text("name","Issue description").setTag("summary"))
-            .add(text("body","{{evidence.body || 'No description supplied.'}}")));
+        var description=box("brief");
+        description.add(box("tile-top").add(text("name","Issue description"))
+            .add(new WaButton<>("{{sourceMode ? 'Preview' : 'Source'}}").addAttribute("(click)","sourceMode = !sourceMode")));
+        description.add(new WaMarkdown<>().addClass("markdown").addAttribute("[hidden]","sourceMode"));
+        description.add(new NgIf<>("sourceMode").add(text("body","{{evidence.body}}").setTag("pre")));
+        details.add(description);
         details.add(text("overline","Work history · Newest first"));
         var work = box("work");
         work.add(text("name","{{workTitle(e)}}"));
@@ -187,7 +235,7 @@ public class MonitorPage extends DivSimple<MonitorPage> {
             .add(fact("Provider","selected.provider ?? '—'")).add(fact("Model","selected.model ?? '—'"))
             .add(fact("Harness","selected.harness ?? '—'")).add(fact("Input tokens","selected.tokens_in ?? '—'"))
             .add(fact("Output tokens","selected.tokens_out ?? '—'")).add(fact("Cached","selected.cached ?? '—'"))
-            .add(fact("Cost","money(selected.cost_usd)")).add(fact("Source","selected.cost_source ?? '—'"))
+            .add(fact("AIC","number(selected.aic)")).add(fact("Cost","money(selected.cost_usd)")).add(fact("Source","selected.cost_source ?? '—'"))
             .add(fact("Effort","selected.effort ?? '—'"))));
         card.add(new NgIf<>("!selected.node").add(text("overline","{{section === 'Issues' ? 'Issue history' : 'Run activity'}} · Newest first")));
         var line = box("event").add(box("mark")).add(box("description")

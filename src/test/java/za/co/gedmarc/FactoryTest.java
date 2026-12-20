@@ -139,6 +139,23 @@ class FactoryTest {
         assertThrows(Blocked.class, () -> new HarnessRunner(Harness.Codex).response(new Commands.Result(1,"")));
     }
 
+    @Test void reportedCreditsAreIndependentOfUsd() {
+        String turn = """
+            {"type":"turn.completed","usage":{"ai_credits":1.25,"cost_usd":0.03}}
+            """;
+        var usage = Usage.read(turn+turn,Harness.Codex,Models.Providers.ChatGPT,null);
+        assertEquals(2.5,usage.tokens().getNumber("aic").doubleValue());
+        assertEquals(0.06,usage.cost().doubleValue());
+        for (String invalid : List.of("null","-1","true")) {
+            var partial = Usage.read(turn+turn.replace("1.25",invalid),Harness.Codex,Models.Providers.ChatGPT,null);
+            assertFalse(partial.tokens().containsKey("aic"));
+            assertEquals(0.06,partial.cost().doubleValue());
+        }
+        var rest = Usage.read("{\"aic\":0}",null,Models.Providers.Local,null);
+        assertEquals(0,rest.tokens().getNumber("aic").intValue());
+        assertNull(rest.cost());
+    }
+
     @Test void usageAndCost() {
         var rates = new Config.Rates(java.math.BigDecimal.TEN,java.math.BigDecimal.ONE,null,java.math.BigDecimal.TEN);
         String turn = """
@@ -347,7 +364,7 @@ class FactoryTest {
                         var choice = new JsonObject().put("message",new JsonObject().put("content",answer.encode()))
                             .put("finish_reason","stop");
                         result = new JsonObject().put("choices",new JsonArray().add(choice))
-                            .put("usage",new JsonObject().put("prompt_tokens",50).put("completion_tokens",10).put("cost_usd",0.0025)).encode();
+                            .put("usage",new JsonObject().put("prompt_tokens",50).put("completion_tokens",10).put("cost_usd",0.0025).put("ai_credits",0.75)).encode();
                         if (answer.containsKey("advice")) {
                             if (pending.size()==(success ? 4 : 2)) for (var response : pending) response.end(result);
                             return;
@@ -398,7 +415,8 @@ class FactoryTest {
                     assertTrue(events.stream().map(JsonObject.class::cast)
                         .anyMatch(e -> "SCANNED".equals(e.getString("state")) && e.getInteger("items") != null));
                     assertTrue(attempts.stream().map(JsonObject.class::cast)
-                        .anyMatch(c -> revision.equals(c.getString("revision")) && Objects.equals(c.getInteger("tokens_in"),50)));
+                        .anyMatch(c -> revision.equals(c.getString("revision")) && Objects.equals(c.getInteger("tokens_in"),50)
+                            && Objects.equals(c.getDouble("aic"),0.75)));
                     for (var rows : List.of(events, attempts)) {
                         for (var row : rows) {
                             var fields = ((JsonObject)row).fieldNames();

@@ -1,4 +1,6 @@
 """Exercise the generated dashboard on localhost with synthetic, browser-only archive data."""
+import re
+
 from playwright.sync_api import expect, sync_playwright
 
 URL = "http://localhost:8080"
@@ -20,15 +22,31 @@ def issue(number, project, state, ts=NOW):
 def fixture(route):
     url = route.request.url
     if url.endswith("/history"):
-        route.fulfill(json={"events": [], "calls": []}, headers={"X-GitHub-History": "enabled"})
+        calls = [dict(id="c1", run_id="a", kind="MODEL", ts=NOW, state="FAILED", ms=30000,
+                      organization="Example", project=1, issue="Example/repo-1#1",
+                      tokens_in=30, tokens_out=15, cached=8, cache_write=2, aic=2.5, cost_usd=0.25),
+                 dict(id="c2", run_id="b", kind="MODEL", ts=NOW, state="DONE", ms=60000,
+                      organization="Example", project=2, issue="Example/repo-1#1", aic=1, cost_usd=0.5)]
+        route.fulfill(json={"events": [], "calls": calls}, headers={"X-GitHub-History": "enabled"})
     elif url.endswith("/projects"):
         route.fulfill(json={
+            "reports": [{"issue_id": "1", "ts": NOW, "seconds": 90, "tokens": 145},
+                        {"issue_id": "1", "ts": NOW, "outcome": "failed"},
+                        {"issue_id": "1", "ts": OLD, "seconds": 3600}],
+            "execution": [
+                dict(organization="Example", project=1, issue="Example/repo-1#1", ts=NOW,
+                     run_id="a", seconds=30, tokens=55, aic=2.5, usd=0.25, failed=True),
+                dict(organization="Example", project=1, issue="Example/repo-1#1", ts=NOW,
+                     run_id="a", failed=True),
+                dict(organization="Example", project=2, issue="Example/repo-1#1", ts=NOW,
+                     run_id="b", seconds=60, aic=1, usd=0.50)
+            ],
             "boards": [board(1, "OPEN"), board(2, "CLOSED"), board(3, "CLOSED", "Other")],
             "issues": [issue(1, 1, "OPEN"), issue(1, 2, "OPEN"), issue(2, 1, "CLOSED"),
                        issue(3, 1, "OPEN", OLD)]
         })
     else:
-        route.fulfill(json={"created": OLD, "body": "Example", "work": [
+        route.fulfill(json={"created": OLD, "body": "## Example\n\n**Testing**\n\n<img src='bad' onerror='alert(1)'>", "work": [
             {"id": "1", "kind": "Comment", "createdAt": NOW, "body": "Recent work"},
             {"id": "2", "kind": "Comment", "createdAt": OLD, "body": "Earlier work"}
         ]})
@@ -52,18 +70,35 @@ def check(page):
     expect(tiles).to_have_count(3)
     expect(page.locator(".value")).to_have_text(["3", "1", "2", "2"])
     expect(start).to_have_value("2026-02-28")
+    amounts = page.locator(".project-focus .amount")
+    expect(amounts).to_have_text(["0 closures", "2 failed · 0 blocked", "3m 0s", "200", re.compile(r"^3[.,]5$"), "$0.75"])
+    expect(page.locator("wa-chart canvas")).to_have_count(6)
+    choose("Repository", "Example/repo-2")
+    expect(amounts).to_have_text(["0 closures", "0 failed · 0 blocked", "—", "—", "—", "—"])
+    choose("Repository", "")
     choose("Group by", "organization")
     expect(page.locator(".project-group")).to_have_count(2)
     choose("Project state", "CLOSED")
     expect(tiles).to_have_count(2)
     tiles.filter(has_text="Board 3").click()
+    expect(page.locator(".project-focus h2")).to_have_text("Board 3")
+    click("View issues")
     expect(rows).to_have_count(0)
     click("← Projects")
     choose("Project state", "OPEN")
     expect(tiles).to_have_count(1)
     tiles.click()
+    expect(amounts).to_have_text(["0 closures", "2 failed · 0 blocked", "2m 0s", "200", re.compile(r"^2[.,]5$"), "$0.25"])
+    click("View issues")
     expect(rows).to_have_count(2)
     expect(page.locator(".work")).to_have_count(1)
+    expect(page.locator("wa-markdown h2")).to_have_text("Example")
+    expect(page.locator("wa-markdown strong")).to_have_text("Testing")
+    expect(page.locator("wa-markdown img")).to_have_count(0)
+    click("Source")
+    expect(page.locator(".brief pre")).to_contain_text("## Example")
+    click("Preview")
+    expect(page.locator("wa-markdown")).to_be_visible()
     choose("Issue state", "CLOSED")
     expect(rows).to_have_count(1)
     expect(rows).to_contain_text("Task 2")
@@ -95,6 +130,16 @@ def check(page):
     page.mouse.up()
     expect(rows).to_have_count(0)
     expect(page.locator(".zoom div")).to_have_text("93 days")
+    click("3M")
+    click("Runs")
+    amounts = page.locator(".graph .amount")
+    expect(amounts).to_have_text(["1 failed · 0 blocked", "1m 30s", "55", re.compile(r"^3[.,]5$"), "$0.75"])
+    click("Calls")
+    click("Failed only")
+    expect(amounts).to_have_text(["1 failed · 0 blocked", "30s", "55", re.compile(r"^2[.,]5$"), "$0.25"])
+    choose("Project state", "CLOSED")
+    expect(amounts).to_have_text(["0 failed · 0 blocked", "—", "—", "—", "—"])
+    click("Issues")
     page.set_viewport_size({"width": 375, "height": 800})
     assert page.evaluate("document.body.scrollWidth") == 375
 
@@ -103,6 +148,6 @@ if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="msedge")
         try:
-            check(browser.new_page(timezone_id="Africa/Johannesburg"))
+            check(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))
         finally:
             browser.close()

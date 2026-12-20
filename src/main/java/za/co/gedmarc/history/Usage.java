@@ -31,11 +31,18 @@ public record Usage(JsonObject tokens, BigDecimal cost, Source source) {
             long input = 0, output = 0, cached = 0, written = 0;
             boolean complete = true, allReported = true;
             BigDecimal reported = BigDecimal.ZERO;
+            BigDecimal credits = BigDecimal.ZERO;
+            boolean creditCoverage = true;
             var raw = new JsonArray();
             for (Object value : events) {
                 var event = (JsonObject)value;
                 var usage = event.getJsonObject("usage",new JsonObject());
                 raw.add(usage);
+                Object credit = event.getValue("ai_credits",event.getValue("aic",
+                    usage.getValue("ai_credits",usage.getValue("aic"))));
+                if (credit instanceof Number n && Double.isFinite(n.doubleValue()) && n.doubleValue()>=0)
+                    credits = credits.add(new BigDecimal(n.toString()));
+                else creditCoverage = false;
                 Number amount = event.getNumber("total_cost_usd",event.getNumber("cost_usd",usage.getNumber("cost_usd")));
                 if (amount == null || amount.doubleValue()<0) allReported = false;
                 else reported = reported.add(new BigDecimal(amount.toString()));
@@ -55,6 +62,7 @@ public record Usage(JsonObject tokens, BigDecimal cost, Source source) {
                 written += write;
             }
             var tokens = new JsonObject().put("raw",raw);
+            if (creditCoverage) tokens.put("aic",credits);
             if (complete) tokens.put("input",input).put("output",output).put("cached",cached).put("cacheWrite",written);
             if (allReported) return new Usage(tokens,reported,harness==Harness.Freehand ? Source.HARNESS_ESTIMATE : Source.REPORTED);
             if (!complete || rates == null || (cached>0 && rates.cached()==null) || (written>0 && rates.cacheWrite()==null))

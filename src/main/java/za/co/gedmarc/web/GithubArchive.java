@@ -8,7 +8,46 @@ import za.co.gedmarc.history.History;
 /** Local opt-in archive. The importer owns these tables, independently of factory dispatch. */
 final class GithubArchive {
     private static final String INDEX = """
+        WITH reports AS MATERIALIZED (
+            SELECT issue_id, data->>'createdAt' AS ts, data->>'body' AS body
+            FROM factory_github_work WHERE data->>'kind'='Comment'
+        ), receipts AS (
+            -- The same receipt occurs in delivery, review and reconciliation comments.
+            SELECT issue_id, min(ts) AS ts, fields
+            FROM reports CROSS JOIN LATERAL regexp_matches(body,
+                '(?n)^[*][*]Run:[*][*] ([^[:cntrl:]]+), tokens: input ([0-9][0-9,]{0,16}), cached input ([0-9][0-9,]{0,16}), output ([0-9][0-9,]{0,16}), duration (?:([0-9]{1,10})h )?(?:([0-9]{1,10})m )?([0-9]{1,10})s(?:, estimated cost [$]([0-9][0-9,]{0,16}(?:[.][0-9]{1,16})?))?[.]',
+                'g') fields GROUP BY issue_id,fields
+        ), attempts AS (
+            SELECT issue_id,min(ts) AS ts,marker
+            FROM reports CROSS JOIN LATERAL regexp_matches(body,
+                '^<!-- dark-factory:(run|scenario-author) issue=[^ ]+ attempt=([0-9]+) state=finished outcome=([a-z_]+) -->') marker
+            GROUP BY issue_id,marker
+        ), history AS (
+            SELECT issue_id,ts, (coalesce(fields[5]::bigint,0)*3600+coalesce(fields[6]::bigint,0)*60+fields[7]::bigint) AS seconds,
+                replace(fields[2],',','')::bigint+replace(fields[3],',','')::bigint+replace(fields[4],',','')::bigint AS tokens,
+                replace(fields[8],',','')::numeric AS usd, null::text AS outcome
+            FROM receipts
+            UNION ALL SELECT issue_id,ts,null,null,null,marker[3] FROM attempts
+        ), execution AS (
+            SELECT organization,project,issue,started_at AS ts,run_id,
+                CASE WHEN kind='MODEL' THEN extract(epoch FROM finished_at-started_at) END AS seconds,
+                (usage->>'input')::bigint+(usage->>'output')::bigint+coalesce((usage->>'cached')::bigint,0)
+                    +coalesce((usage->>'cacheWrite')::bigint,0) AS tokens, cost_usd AS usd,
+                coalesce((usage->>'aic')::numeric,(SELECT
+                    CASE WHEN count(*)=count(credits) AND bool_and(credits ~ '^[0-9]+([.][0-9]+)?$')
+                         THEN sum(CASE WHEN credits ~ '^[0-9]+([.][0-9]+)?$' THEN credits::numeric END) END FROM (
+                    SELECT coalesce(x->>'ai_credits',x->>'aic') AS credits
+                    FROM jsonb_array_elements(usage->'raw') x
+                ) amounts)) AS aic,
+                state='FAILED' AS failed
+            FROM factory_call WHERE kind='MODEL' OR cost_usd IS NOT NULL OR usage ? 'aic' OR state='FAILED'
+            UNION ALL
+            SELECT organization,project,issue,recorded_at,run_id,null,null,null,null,true
+            FROM factory_history WHERE state='FAILED'
+        )
         SELECT json_build_object(
+            'execution',(SELECT coalesce(json_agg(execution),'[]') FROM execution),
+            'reports',(SELECT coalesce(json_agg(history),'[]') FROM history),
             'boards', (SELECT coalesce(json_agg(json_build_object(
                 'id',id,'project',(data->>'number')::int,'title',data->>'title',
                 'organization',split_part(data->>'url','/',5),
@@ -23,6 +62,8 @@ final class GithubArchive {
                    i.data->>'createdAt' AS created, i.data->>'closedAt' AS closed,
                    (i.data#>>'{repository,nameWithOwner}') || '#' || (i.data->>'number') AS issue,
                    i.data->>'title' AS title, i.data->>'state' AS state,
+                   (SELECT coalesce(json_agg(w.data->>'createdAt'),'[]') FROM factory_github_work w
+                     WHERE w.issue_id=i.id AND w.data->>'kind'='ClosedEvent') AS closures,
                    i.data->>'updatedAt' AS ts, i.data->>'stateReason' AS reason,
                    (SELECT coalesce(json_agg(w.data->>'createdAt'),'[]')
                     FROM factory_github_work w WHERE w.issue_id=i.id) AS activity

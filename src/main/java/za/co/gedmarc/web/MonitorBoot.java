@@ -13,7 +13,9 @@ import com.jwebmp.core.base.html.DivSimple;
 @NgImportReference(value="ChangeDetectorRef", reference="@angular/core")
 @NgImportReference(value="FormsModule", reference="@angular/forms")
 @com.jwebmp.core.base.angular.client.annotations.references.NgImportModule("FormsModule")
-@NgField(MonitorRange.FIELDS + """
+@NgImportReference(value="DomSanitizer", reference="@angular/platform-browser")
+@NgImportReference(value="SecurityContext", reference="@angular/core")
+@NgField(MonitorRange.FIELDS + MonitorInsights.FIELDS + """
     private cd = inject(ChangeDetectorRef);
     busy = false;
     error = '';
@@ -54,7 +56,7 @@ import com.jwebmp.core.base.html.DivSimple;
     private pending?: AbortController;
     """)
 @NgOnInit("this.refresh();")
-@NgMethod(MonitorRange.METHODS + """
+@NgMethod(MonitorRange.METHODS + MonitorInsights.METHODS + """
     async refresh() {
         if (this.busy) return;
         this.busy = true;
@@ -72,6 +74,9 @@ import com.jwebmp.core.base.html.DivSimple;
                 if (!index.ok) throw new Error();
                 const archive = await index.json();
                 this.boards = archive.boards;
+                const dated=(r:any)=>({...r,day:this.day(new Date(r.ts))});
+                this.reports=(archive.reports || []).map(dated);
+                this.execution=(archive.execution || []).map(dated);
                 this.projects = archive.issues.map((r:any)=>({...r,
                     days:[r.created,r.closed,r.ts,...r.activity].filter(Boolean).map(t=>this.day(new Date(t))),
                     workDays:r.activity.map((t:string)=>this.day(new Date(t)))}));
@@ -84,6 +89,7 @@ import com.jwebmp.core.base.html.DivSimple;
                 r.day=this.day(new Date(r.ts));
                 this.floor=Math.min(this.floor,r.day);
             }
+            for (const r of [...this.reports,...this.execution]) this.floor=Math.min(this.floor,r.day);
             for (const r of this.projects) this.floor=Math.min(this.floor,...r.days);
             this.filter(true);
             this.updated = new Date().toLocaleTimeString();
@@ -102,6 +108,7 @@ import com.jwebmp.core.base.html.DivSimple;
     time(ts:string) { return new Date(ts).toLocaleString(); }
 
     open(section:string, query='') {
+        this.focus=undefined;
         this.section=section;
         this.failures=false;
         this.query=query;
@@ -110,15 +117,15 @@ import com.jwebmp.core.base.html.DivSimple;
         this.filter();
     }
 
-    openBoard(b:any) {
+    openBoard(b:any, issue='') {
         this.projectQuery=this.query;
         this.previousRepo=this.repository;
-        this.query='';
+        this.query=issue;
         this.board=b;
-        if (b.repo) this.repository=b.repo;
+        if (b?.repo) this.repository=b.repo;
         this.section='Issues';
         this.filter();
-        document.querySelector('.factory .tools')?.scrollIntoView({block:'start'});
+        document.querySelector('.factory .sections')?.scrollIntoView({block:'start'});
     }
 
     back() {
@@ -131,8 +138,10 @@ import com.jwebmp.core.base.html.DivSimple;
 
     resetFilters() {
         this.organization=this.repository=this.query=this.projectState=this.issueState=this.groupBy=this.issueGroup='';
+        this.focus=undefined;
         this.activeOnly=this.failures=false;
         this.board=undefined;
+        this.projectQuery='';
         this.preset('3M');
     }
 
@@ -154,13 +163,31 @@ import com.jwebmp.core.base.html.DivSimple;
         const counts = new Map<string,number>();
         for (const c of this.calls) counts.set(c.kind,(counts.get(c.kind) || 0)+1);
         this.mix = Array.from(counts,([kind,count])=>({kind,count})).sort((a,b)=>b.count-a.count);
-        const priced = this.calls.filter(c => c.cost_usd != null);
-        const failed = this.calls.filter(c => c.state === 'FAILED').length;
+    }
+
+    runtimeTotals() {
+        const ids=new Set(this.rows.map(r=>r.issue));
+        const polls=this.section==='Poll audits';
+        const calls=this.section==='Calls' ? this.rows : polls ? [] : this.calls.filter(r=>ids.has(r.issue));
+        const events=polls ? this.rows : this.section==='Calls' ? [] : this.events.filter(r=>ids.has(r.issue));
+        const failures=new Set<string>();
+        const entries=[...events,...calls].map(r=>{
+            const failed=r.state==='FAILED' && !failures.has(r.run_id);
+            if (failed) failures.add(r.run_id);
+            return {day:r.day,failed,aic:r.aic,usd:r.cost_usd,
+                seconds:r.kind==='MODEL' && r.ms!=null ? r.ms/1000 : null,
+                tokens:r.tokens_in==null || r.tokens_out==null ? null :
+                    r.tokens_in+r.tokens_out+(r.cached??0)+(r.cache_write??0)};
+        });
+        this.plot([],entries,true);
+        const priced = calls.filter(c => c.cost_usd != null);
+        const failed = calls.filter(c => c.state === 'FAILED').length;
+        const audits=polls ? events : this.polls;
         this.metrics = [
-            {icon:'code-branch', label:'Issues touched', value:this.issues.length, hint:this.events.length+' recorded events'},
-            {icon:'wave-pulse', label:'Calls', value:this.calls.length, hint:failed+' failed'},
-            {icon:'satellite-dish', label:'Board polls', value:this.polls.length, hint:this.polls.filter(p => p.state==='SCANNED').length+' successful'},
-            {icon:'coins', label:'Known cost', value:priced.length ? this.money(priced.reduce((s,c)=>s+c.cost_usd,0)) : '—', hint:priced.length+' calls priced'}
+            {icon:'code-branch', label:'Issues touched', value:new Set([...events,...calls].map(r=>r.issue).filter(Boolean)).size, hint:events.length+' recorded events'},
+            {icon:'wave-pulse', label:'Calls', value:calls.length, hint:failed+' failed'},
+            {icon:'satellite-dish', label:'Board polls', value:audits.length, hint:audits.filter(p => p.state==='SCANNED').length+' successful'},
+            {icon:'coins', label:'Known cost', value:this.money(this.totals.usd), hint:priced.length+' priced · '+this.number(this.totals.aic)+' AIC'}
         ];
     }
 
@@ -169,6 +196,13 @@ import com.jwebmp.core.base.html.DivSimple;
         this.repositories=[...new Set<string>(this.projects.filter(orgMatches).map(r=>r.repository))].sort();
         const matches=(r:any)=>!this.repository || r.repository===this.repository;
         const scope=this.projects.filter(r=>orgMatches(r) && matches(r));
+        const runtimeDays=new Map<string,number[]>();
+        for(const r of this.execution) {
+            const key=r.organization+'/'+r.project+'/'+r.issue;
+            if (!runtimeDays.has(key)) runtimeDays.set(key,[]);
+            runtimeDays.get(key)!.push(r.day);
+        }
+        for (const r of scope) r.factoryDays=runtimeDays.get(r.organization+'/'+r.project+'/'+r.issue) || [];
         const byProject=new Map<string,any[]>();
         for(const r of scope) {
             const key=r.organization+'/'+r.project;
@@ -178,15 +212,16 @@ import com.jwebmp.core.base.html.DivSimple;
         const q=this.query.trim().toLowerCase();
         const listing=this.section==='Projects';
         const boards=this.boards.filter(b=>orgMatches(b) && (!this.board || b.id===this.board.id)
-            && (!listing || ('#'+b.project+' '+b.title+' '+b.organization).toLowerCase().includes(q)))
+            && ('#'+b.project+' '+b.title+' '+b.organization).toLowerCase().includes(listing?q:this.projectQuery.trim().toLowerCase()))
             .map(b=>({...b,items:byProject.get(b.organization+'/'+b.project) || []}))
             .filter(b=>!this.repository || b.items.length);
         const unique=(items:any[])=>Array.from(new Map(items.map(r=>[r.node,r])).values());
-        const inPeriod=(r:any)=>r.days.some((d:number)=>this.inside(d));
+        const inPeriod=(r:any)=>[...r.days,...r.factoryDays].some((d:number)=>this.inside(d));
         const issueMatches=(r:any)=>!this.issueState || r.state===this.issueState;
         const visible=boards.filter(b=>!this.projectState || b.state===this.projectState);
         const candidates=unique(visible.flatMap(b=>b.items));
-        this.histogram(candidates.filter(issueMatches).flatMap(r=>Array.from(new Set<number>(r.days))));
+        const unassigned=!this.repository && !this.issueState && (listing || !q);
+        this.histogram(candidates.filter(issueMatches).flatMap(r=>Array.from(new Set<number>([...r.days,...r.factoryDays]))));
         const summary=(b:any,items:any[])=>{
             const active=items.filter(inPeriod);
             const open=active.filter(r=>r.state==='OPEN').length;
@@ -197,7 +232,7 @@ import com.jwebmp.core.base.html.DivSimple;
             .filter(b=>!this.activeOnly || b.count>0)
             .filter(b=>!this.issueState || b.items.some((r:any)=>inPeriod(r) && issueMatches(r)));
         const current=summaries.filter(b=>!this.projectState || b.state===this.projectState);
-        const distinct=unique(current.flatMap(b=>b.items)).filter(inPeriod);
+        const distinct=unique(current.flatMap(b=>b.items).filter(inPeriod));
         if (listing) {
             const open=summaries.filter(b=>b.state==='OPEN').length;
             this.projectMetrics=[
@@ -216,11 +251,17 @@ import com.jwebmp.core.base.html.DivSimple;
                     const part=this.groupBy==='repository' && b.items.length
                         ? {...summary(b,b.items.filter((r:any)=>r.repository===key)),repo:key} : b;
                     if ((this.activeOnly && !part.count) || (this.issueState && !(this.issueState==='OPEN'?part.open:part.closed))) continue;
+                    part.stats=this.statistics(this.observations(part.items.filter(issueMatches),[part],unassigned && !part.repo));
+                    part.key=part.id+'|'+(part.repo || '');
                     if (!grouped.has(key)) grouped.set(key,[]);
                     grouped.get(key)!.push(part);
                 }
             }
             this.groups=Array.from(grouped,([key,items])=>({key,items})).sort((a,b)=>a.key.localeCompare(b.key));
+            this.focus=this.groups.flatMap(g=>g.items).find(b=>b.key===this.focus?.key);
+            const scoped=this.focus ? this.focus.items.filter(issueMatches) : current.flatMap(b=>b.items).filter(issueMatches);
+            this.preview=unique(scoped.filter(inPeriod)).sort((a,b)=>Date.parse(b.ts)-Date.parse(a.ts)).slice(0,5);
+            this.plot(scoped,this.observations(scoped,this.focus ? [this.focus] : current,unassigned && !this.focus?.repo));
             return current;
         }
         const results=distinct.filter(r=>[r.issue,r.title,r.orchestrator,r.status,r.project,r.state].join(' ').toLowerCase().includes(q));
@@ -237,6 +278,9 @@ import com.jwebmp.core.base.html.DivSimple;
             shown.sort((a,b)=>key(a).localeCompare(key(b)));
             shown.forEach((r,i)=>r.group=(!i || key(r)!==key(shown[i-1])) ? key(r) : '');
         }
+        const nodes=new Set(shown.map(s=>s.node));
+        const scoped=current.flatMap(b=>b.items).filter(r=>nodes.has(r.node));
+        this.plot(scoped,this.observations(scoped,current,unassigned));
         return shown;
     }
 
@@ -253,12 +297,14 @@ import com.jwebmp.core.base.html.DivSimple;
         this.rows = source.filter(r => (!kind || r.kind===kind.kind) && (!this.failures || r.state==='FAILED') &&
             [r.issue,r.title,r.status,r.kind,r.state,r.organization,r.project,r.orchestrator,r.model,r.agent,r.run_id,r.id,r.exception]
                 .join(' ').toLowerCase().includes(this.query.trim().toLowerCase()));
+        this.runtimeTotals();
         this.select((keep && this.rows.find(r=>r.id===this.selected?.id)) || this.rows[0]);
     }
 
     select(r:any) {
         this.pending?.abort();
         this.selected = r;
+        this.sourceMode=false;
         this.evidence = null;
         this.workError = '';
         if (r?.node) {
@@ -277,8 +323,10 @@ import com.jwebmp.core.base.html.DivSimple;
                 {cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
             if (!res.ok) throw new Error();
             const detail = await res.json();
-            if (!signal.aborted) this.evidence = {...detail,
+            if (signal.aborted) return;
+            this.evidence = {...detail,
                 work:detail.work.filter((e:any)=>this.inside(this.day(new Date(e.createdAt))))};
+            await this.renderDescription(this.evidence);
         } catch {
             if (!signal.aborted) this.workError = 'Could not load issue history. Select the issue again to retry.';
         } finally {

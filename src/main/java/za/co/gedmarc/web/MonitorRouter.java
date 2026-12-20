@@ -21,7 +21,7 @@ public final class MonitorRouter implements VertxRouterConfigurator<MonitorRoute
             SELECT call_id AS id, run_id, started_at AS ts, organization, project, orchestrator,
                    issue, revision, state, agent, role, model, kind, provider, effort, harness,
                    result_code, cost_usd, cost_source, usage->'input' AS tokens_in,
-                   usage->'output' AS tokens_out, usage->'cached' AS cached,
+                   usage->'output' AS tokens_out, usage->'cached' AS cached, usage->'cacheWrite' AS cache_write, usage->'aic' AS aic,
                    round(extract(epoch FROM finished_at-started_at)*1000) AS ms,
                    CASE WHEN error ~ '^[a-zA-Z0-9_$]+$' THEN error END AS exception
             FROM factory_call ORDER BY started_at DESC LIMIT 500
