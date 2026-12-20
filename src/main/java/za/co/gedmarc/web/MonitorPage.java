@@ -139,7 +139,8 @@ public class MonitorPage extends DivSimple<MonitorPage> {
             .addAttribute("[attr.aria-label]","chart.title").addAttribute("[withoutAnimation]","true")));
         graph.add(new NgIf<>("!chart.available").add(text("sub","No amounts recorded for this selection.")));
         return box("insights").add(box("graphs").add(new NgFor<>("chart","trends","chart.title").add(graph)))
-            .add(text("sub","{{trends[0]?.interval}} · {{totals.measured}} timed attempts or model calls · Known amounts only, including estimates. — means unavailable."));
+            .add(text("sub","{{trends[0]?.interval}} · {{totals.measured}} timed attempts or model calls · Known amounts only. — means unavailable."))
+            .add(new NgIf<>("totals.estimates").add(text("sub","Est. includes estimates for {{totals.estimates}} records. Missing amounts use standard Codex credits and short-context API prices where available.")));
     }
 
     private DivSimple<?> projects() {
@@ -157,8 +158,8 @@ public class MonitorPage extends DivSimple<MonitorPage> {
             .add(text("action","{{b.matching}} {{b.matching === 1 ? 'issue' : 'issues'}} →")));
         tile.add(box("tile-stats")
             .add(fact("Agent time","elapsed(b.stats.seconds)")).add(fact("Errors","b.stats.errors"))
-            .add(fact("Tokens","number(b.stats.tokens)")).add(fact("AIC","number(b.stats.aic)"))
-            .add(fact("USD","money(b.stats.usd)")).add(fact("Blocked","b.stats.blocked")));
+            .add(fact("Tokens","number(b.stats.tokens)")).add(fact("AIC","amount(b.stats,'aic')"))
+            .add(fact("USD","amount(b.stats,'usd')")).add(fact("Blocked","b.stats.blocked")));
         group.add(box("tiles").add(new NgFor<>("b","group.items","b.id").add(tile)));
         panel.add(new NgFor<>("group","groups","group.key").add(group));
         var detail=box("project-focus");
@@ -235,7 +236,7 @@ public class MonitorPage extends DivSimple<MonitorPage> {
             .add(fact("Provider","selected.provider ?? '—'")).add(fact("Model","selected.model ?? '—'"))
             .add(fact("Harness","selected.harness ?? '—'")).add(fact("Input tokens","selected.tokens_in ?? '—'"))
             .add(fact("Output tokens","selected.tokens_out ?? '—'")).add(fact("Cached","selected.cached ?? '—'"))
-            .add(fact("AIC","number(selected.aic)")).add(fact("Cost","money(selected.cost_usd)")).add(fact("Source","selected.cost_source ?? '—'"))
+            .add(fact("AIC","amount(selected,'aic')")).add(fact("Cost","amount(selected,'usd')")).add(fact("Source","selected.cost_source ?? '—'"))
             .add(fact("Effort","selected.effort ?? '—'"))));
         card.add(new NgIf<>("!selected.node").add(text("overline","{{section === 'Issues' ? 'Issue history' : 'Run activity'}} · Newest first")));
         var line = box("event").add(box("mark")).add(box("description")

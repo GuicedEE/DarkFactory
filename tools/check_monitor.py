@@ -144,10 +144,38 @@ def check(page):
     assert page.evaluate("document.body.scrollWidth") == 375
 
 
+def check_estimates(page):
+    page.clock.set_fixed_time(NOW)
+    usage = dict(ts=NOW, tokens_in=1_000_000, cached=2_000_000, tokens_out=100_000)
+    reports = [dict(usage, issue_id="1", model="gpt-6.1-terra"),
+               dict(usage, issue_id="2", model="gpt-6.2-sol", usd=0.75),
+               dict(usage, issue_id="3", model="unsupported"),
+               dict(usage, issue_id="4", model="gpt-6.3-astra", cached=None)]
+    call = dict(usage, id="c", run_id="r", state="DONE", kind="MODEL", provider="ChatGPT",
+                harness="Codex", model="gpt-6.3-astra", organization="Example", project=1,
+                issue="Example/repo-1#1", aic=0)
+    page.route(URL + "/api/monitor/history", lambda route: route.fulfill(
+        json={"events": [], "calls": [call]}, headers={"X-GitHub-History": "enabled"}))
+    page.route(URL + "/api/monitor/projects", lambda route: route.fulfill(
+        json={"reports": reports, "boards": [board(1, "OPEN")],
+              "issues": [issue(i, 1, "OPEN") for i in range(1, 5)]}))
+    page.goto(URL, wait_until="domcontentloaded")
+    amounts = page.locator(".graph .amount")
+    expect(amounts.nth(-2)).to_have_text("Est. 120")
+    expect(amounts.last).to_have_text("Est. $2.35")
+    expect(page.locator(".tile-stats")).to_contain_text("Est. $2.35")
+    page.get_by_label("Repository", exact=True).select_option(value="Example/repo-4")
+    expect(amounts.last).to_have_text("—")
+    page.get_by_role("button", name="Calls", exact=True).click()
+    expect(amounts.nth(-2)).to_have_text("0")
+    expect(amounts.last).to_have_text("Est. $12.80")
+
+
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="msedge")
         try:
             check(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))
+            check_estimates(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))
         finally:
             browser.close()

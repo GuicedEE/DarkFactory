@@ -196,6 +196,18 @@ Use the sidebar to filter cards, trends and lists. Velocity counts creations and
 
 The factory records numeric `ai_credits` or `aic` supplied at the top level or inside `usage` when every contributing event reports credits. USD comes from reported costs, harness estimates or configured rates. The dashboard totals known values independently. A dash means no measurement was available. Runs and Calls use the latest 500 events and 500 calls, while project charts use all matching history.
 
+#### Historical estimates
+
+The monitor fills gaps at display time, preserving the original records and any supplied amount (including zero). **Est.** marks a total containing any estimates, including configured or harness prices. Estimates use a 2026-12-20 snapshot of the [OpenAI standard Codex credit rates](https://help.openai.com/en/articles/12642688-chatgpt-rate-card-for-plus-pro-and-business) and [standard short-context API prices](https://developers.openai.com/api/docs/pricing?context-length=short&latest-pricing=standard). Each triple gives uncached input, cached input and output per million tokens.
+
+| Model | Codex AIC | API USD |
+| --- | --- | --- |
+| GPT-6.1 Terra | 25 / 1.25 / 125 | 1 / 0.05 / 5 |
+| GPT-6.2 Sol | 50 / 2.5 / 250 | 2 / 0.10 / 10 |
+| GPT-6.3 Astra | 200 / 10 / 1000 | 8 / 0.40 / 40 |
+
+Each estimate sums the three token counts multiplied by their corresponding rates and divides by one million. The monitor requires all three counts and an exact model match. It skips separate cache writes and only estimates credits for Codex. USD is an API-equivalent comparison. The archive cannot establish individual context lengths, speed tiers, negotiated pricing or actual billed amounts. The two units describe the same work and should never be added together.
+
 The initial period runs from three calendar months ago through today, inclusive in local time. Select a preset, enter dates, drag across the chart to select a range, drag the highlighted area to move it, or resize its edges. Zoom keeps a range ending today anchored to today. The chart shows days with issue activity or runtime records, grouped into bins on a logarithmic scale. An issue counts when it was created, updated, closed, or has recorded work in the period. Active only hides boards without matching activity. The filters use the latest imported state, not a reconstruction of states on earlier dates.
 
 Run `python tools/check_monitor.py` with Playwright and Edge against the running local dashboard on port 8080. The browser substitutes synthetic API responses to exercise empty boards, shared issues, grouping, independent filters, month boundaries and dragging without changing PostgreSQL.

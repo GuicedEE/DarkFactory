@@ -25,9 +25,12 @@ final class GithubArchive {
         ), history AS (
             SELECT issue_id,ts, (coalesce(fields[5]::bigint,0)*3600+coalesce(fields[6]::bigint,0)*60+fields[7]::bigint) AS seconds,
                 replace(fields[2],',','')::bigint+replace(fields[3],',','')::bigint+replace(fields[4],',','')::bigint AS tokens,
-                replace(fields[8],',','')::numeric AS usd, null::text AS outcome
+                replace(fields[8],',','')::numeric AS usd, null::text AS outcome,
+                substring(fields[1] from '^[^ ]+ codex/(gpt-[a-z0-9.-]+),') AS model,
+                replace(fields[2],',','')::bigint AS tokens_in, replace(fields[3],',','')::bigint AS cached,
+                replace(fields[4],',','')::bigint AS tokens_out
             FROM receipts
-            UNION ALL SELECT issue_id,ts,null,null,null,marker[3] FROM attempts
+            UNION ALL SELECT issue_id,ts,null,null,null,marker[3],null,null,null,null FROM attempts
         ), execution AS (
             SELECT organization,project,issue,started_at AS ts,run_id,
                 CASE WHEN kind='MODEL' THEN extract(epoch FROM finished_at-started_at) END AS seconds,
@@ -39,10 +42,12 @@ final class GithubArchive {
                     SELECT coalesce(x->>'ai_credits',x->>'aic') AS credits
                     FROM jsonb_array_elements(usage->'raw') x
                 ) amounts)) AS aic,
-                state='FAILED' AS failed
+                state='FAILED' AS failed, model, provider, harness, kind, cost_source,
+                usage->'input' AS tokens_in, usage->'cached' AS cached,
+                usage->'output' AS tokens_out, usage->'cacheWrite' AS cache_write
             FROM factory_call WHERE kind='MODEL' OR cost_usd IS NOT NULL OR usage ? 'aic' OR state='FAILED'
             UNION ALL
-            SELECT organization,project,issue,recorded_at,run_id,null,null,null,null,true
+            SELECT organization,project,issue,recorded_at,run_id,null,null,null,null,true,null,null,null,null,null,null,null,null,null
             FROM factory_history WHERE state='FAILED'
         )
         SELECT json_build_object(

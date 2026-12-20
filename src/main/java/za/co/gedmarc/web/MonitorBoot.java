@@ -75,8 +75,8 @@ import com.jwebmp.core.base.html.DivSimple;
                 const archive = await index.json();
                 this.boards = archive.boards;
                 const dated=(r:any)=>({...r,day:this.day(new Date(r.ts))});
-                this.reports=(archive.reports || []).map(dated);
-                this.execution=(archive.execution || []).map(dated);
+                this.reports=(archive.reports || []).map((r:any)=>this.price(dated(r),true));
+                this.execution=(archive.execution || []).map((r:any)=>this.price(dated(r)));
                 this.projects = archive.issues.map((r:any)=>({...r,
                     days:[r.created,r.closed,r.ts,...r.activity].filter(Boolean).map(t=>this.day(new Date(t))),
                     workDays:r.activity.map((t:string)=>this.day(new Date(t)))}));
@@ -84,7 +84,7 @@ import com.jwebmp.core.base.html.DivSimple;
                 if (!this.updated && this.boards.length) this.section = 'Projects';
             }
             this.allEvents=data.events;
-            this.allCalls=data.calls;
+            this.allCalls=data.calls.map((r:any)=>this.price(r));
             for (const r of [...this.allEvents,...this.allCalls]) {
                 r.day=this.day(new Date(r.ts));
                 this.floor=Math.min(this.floor,r.day);
@@ -174,20 +174,20 @@ import com.jwebmp.core.base.html.DivSimple;
         const entries=[...events,...calls].map(r=>{
             const failed=r.state==='FAILED' && !failures.has(r.run_id);
             if (failed) failures.add(r.run_id);
-            return {day:r.day,failed,aic:r.aic,usd:r.cost_usd,
+            return {day:r.day,failed,aic:r.aic,usd:r.usd,aicEstimated:r.aicEstimated,usdEstimated:r.usdEstimated,
                 seconds:r.kind==='MODEL' && r.ms!=null ? r.ms/1000 : null,
                 tokens:r.tokens_in==null || r.tokens_out==null ? null :
                     r.tokens_in+r.tokens_out+(r.cached??0)+(r.cache_write??0)};
         });
         this.plot([],entries,true);
-        const priced = calls.filter(c => c.cost_usd != null);
+        const priced = calls.filter(c => c.usd != null);
         const failed = calls.filter(c => c.state === 'FAILED').length;
         const audits=polls ? events : this.polls;
         this.metrics = [
             {icon:'code-branch', label:'Issues touched', value:new Set([...events,...calls].map(r=>r.issue).filter(Boolean)).size, hint:events.length+' recorded events'},
             {icon:'wave-pulse', label:'Calls', value:calls.length, hint:failed+' failed'},
             {icon:'satellite-dish', label:'Board polls', value:audits.length, hint:audits.filter(p => p.state==='SCANNED').length+' successful'},
-            {icon:'coins', label:'Known cost', value:this.money(this.totals.usd), hint:priced.length+' priced · '+this.number(this.totals.aic)+' AIC'}
+            {icon:'coins', label:'Cost in USD', value:this.amount(this.totals,'usd'), hint:priced.length+' priced · '+this.amount(this.totals,'aic')+' AIC'}
         ];
     }
 

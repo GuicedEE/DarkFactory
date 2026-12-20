@@ -3,6 +3,13 @@ package za.co.gedmarc.web;
 /** Client-side aggregation uses the same scoped issue set as the archive list. */
 final class MonitorInsights {
     static final String FIELDS = """
+        // Standard rates per million uncached input, cached input and output tokens.
+        // See docs/java-runtime.md for the rate snapshot and assumptions.
+        private rates=new Map([
+            ['gpt-6.1-terra',{aic:[25,1.25,125],usd:[1,0.05,5]}],
+            ['gpt-6.2-sol',{aic:[50,2.5,250],usd:[2,0.10,10]}],
+            ['gpt-6.3-astra',{aic:[200,10,1000],usd:[8,0.40,40]}]
+        ]);
         reports:any[] = [];
         execution:any[] = [];
         focus:any;
@@ -53,6 +60,37 @@ final class MonitorInsights {
             return n==null ? '—' : n.toLocaleString(undefined,{maximumFractionDigits:6});
         }
 
+        price(r:any,receipt=false) {
+            const rates=this.rates.get(r.model);
+            const counts=[r.tokens_in,r.cached,r.tokens_out];
+            const complete=counts.every(n=>Number.isSafeInteger(n) && n>=0) && !(r.cache_write??0);
+            const codex=receipt || r.harness==='Codex';
+            const eligible=receipt || (r.kind==='MODEL' && r.provider==='ChatGPT');
+            const estimate=(prices:number[])=>counts.reduce((n,c,i)=>n+c*prices[i],0)/1e6;
+            const usd=r.usd??r.cost_usd;
+            const usdEstimated=usd!=null && (receipt || ['CONFIGURED_RATES','HARNESS_ESTIMATE'].includes(r.cost_source));
+            const result={...r,usd,usdEstimated,aicEstimated:false};
+            if (!eligible || !rates || !complete) return result;
+            if (codex && r.aic==null) {
+                result.aic=estimate(rates.aic);
+                result.aicEstimated=true;
+            }
+            if (usd==null) {
+                result.usd=estimate(rates.usd);
+                result.usdEstimated=true;
+                result.cost_source='API rate estimate';
+            }
+            return result;
+        }
+
+        amount(r:any,key:'aic'|'usd') {
+            if (!r[key+'Estimated']) return key==='usd' ? this.money(r.usd) : this.number(r.aic);
+            const digits=r[key]>0 && r[key]<0.01 ? 8 : 2;
+            return 'Est. '+(key==='usd'
+                ? r.usd.toLocaleString('en-US',{style:'currency',currency:'USD',maximumFractionDigits:digits})
+                : r.aic.toLocaleString(undefined,{maximumFractionDigits:digits}));
+        }
+
         observations(items:any[],boards:any[],allowUnassigned:boolean) {
             const nodes=new Set(items.map(r=>r.node));
             const keys=new Set(items.map(r=>r.organization+'/'+r.project+'/'+r.issue));
@@ -76,6 +114,8 @@ final class MonitorInsights {
                 return known.length ? known.reduce((n,e)=>n+Number(e[key]),0) : null;
             };
             return {seconds:sum('seconds'),tokens:sum('tokens'),aic:sum('aic'),usd:sum('usd'),
+                aicEstimated:entries.some(e=>e.aicEstimated),usdEstimated:entries.some(e=>e.usdEstimated),
+                estimates:entries.filter(e=>e.aicEstimated || e.usdEstimated).length,
                 errors:entries.filter(e=>e.failed || e.outcome==='failed').length,
                 blocked:entries.filter(e=>e.outcome==='blocked').length,
                 measured:entries.filter(e=>e.seconds!=null).length};
@@ -131,8 +171,8 @@ final class MonitorInsights {
                     series('Minutes',values.map(v=>v.seconds==null?null:v.seconds/60),'#8261bf')]),
                 chart('Tokens',this.number(t.tokens),[
                     series('Tokens incl. cache',values.map(v=>v.tokens),'#2b8898')]),
-                chart('AI credits',this.number(t.aic),[series('AIC',values.map(v=>v.aic),'#9060bb')]),
-                chart('Cost in USD',this.money(t.usd),[series('USD',values.map(v=>v.usd),'#be7829')])
+                chart('AI credits',this.amount(t,'aic'),[series(t.aicEstimated?'AIC incl. estimates':'AIC',values.map(v=>v.aic),'#9060bb')]),
+                chart('Cost in USD',this.amount(t,'usd'),[series(t.usdEstimated?'USD incl. estimates':'USD',values.map(v=>v.usd),'#be7829')])
             ];
             if (runtime) this.trends.shift();
         }
