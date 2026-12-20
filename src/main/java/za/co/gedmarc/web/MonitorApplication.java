@@ -13,7 +13,7 @@ import com.jwebmp.core.enumerations.CacheControl;
 public class MonitorApplication extends NGApplication<MonitorApplication> {
     @Override
     public void init() {
-        getOptions().setTitle("Dark Factory Monitor").setAuthor("GedMarc")
+        getOptions().setTitle("00-Darkness").setAuthor("GedMarc")
             .setDescription("Dark Factory Monitor").setCacheControl(CacheControl.NO_CACHE);
         setRunningEnvironment("PRODUCTION".equalsIgnoreCase(Environment.getSystemPropertyOrEnvironment(
             "WEB_ENVIRONMENT","DEVELOPMENT")) ? DevelopmentEnvironments.Production : DevelopmentEnvironments.Development);

@@ -56,6 +56,9 @@ def check(page):
     page.clock.set_fixed_time(NOW)
     page.route(URL + "/api/monitor/**", fixture)
     page.goto(URL, wait_until="domcontentloaded")
+    expect(page.locator("h1")).to_have_count(1)
+    expect(page.locator("header h1")).to_have_text("00-Darkness")
+    expect(page.locator("header wa-icon[name=user-secret] svg")).to_be_visible()
     tiles = page.locator(".project-tile")
     rows = page.locator(".record")
     start = page.get_by_label("From", exact=True)
@@ -172,6 +175,7 @@ def check_hosted(page):
     def click(name):
         page.get_by_role("button", name=name, exact=True).click()
     click("Administration")
+    expect(page.locator("header h1")).to_have_text("00-Darkness Administration")
     click("Configure Board 1")
     page.get_by_label("Fallback interval (minutes)").fill("12")
     page.locator(".hosted .agent-card select").last.select_option("High")

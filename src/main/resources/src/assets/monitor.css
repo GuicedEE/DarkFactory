@@ -14,12 +14,17 @@ body { margin:0 }
   background:#0b302f; color:white; padding:18px max(5vw,calc(50% - 660px));
   border-bottom:3px solid #89dda7;
 }
-.factory .wordmark { font-size:20px; font-weight:700; letter-spacing:-.6px }
-.factory .brand wa-icon { font-size:28px; --fa-primary-color:#abecae; --fa-secondary-color:#4bc8ab }
+.factory .brand { margin:0; font:800 italic 26px/1.15 var(--wa-font-family-body); letter-spacing:-1px }
+.factory .wordmark { white-space:nowrap }
+.factory .wordmark span { color:#abefca; letter-spacing:-.08em }
+.factory .brand wa-icon {
+  font-size:25px; padding:7px; border:1px solid #6fc8ac; border-radius:50%;
+  box-sizing:content-box; background:#062523; --fa-primary-color:white; --fa-secondary-color:#92e8bb;
+}
+.factory .section-name { font:600 14px/1.5 var(--wa-font-family-body); letter-spacing:0; color:#c6e6db; border-left:1px solid #58847a; padding-left:12px }
 .factory .stamp { margin-left:auto; font-size:13px; color:#c6e6db }
 .factory .workspace { width:min(90%,1320px); margin:auto; padding:38px 0 60px }
 .factory :is(.eyebrow,.overline) { font-size:11px; letter-spacing:1.6px; font-weight:750; color:var(--accent); text-transform:uppercase }
-.factory .heading { font:700 clamp(30px,4vw,42px)/1.25 var(--wa-font-family-body); letter-spacing:-1.6px; margin:6px 0 }
 .factory .sub { color:var(--muted); font-size:13px }
 .factory .metrics { display:grid; grid-template-columns:repeat(4,1fr); gap:16px; margin:25px 0 32px }
 .factory wa-card { display:block; min-width:0; --spacing:22px }
@@ -281,7 +286,12 @@ body { margin:0 }
 .factory .login [role=alert] { color:#aa302b }
 .factory .restricted { font-weight:600; font-size:12px; color:#94500f; background:#fff0d5; border-radius:7px; padding:3px 8px; width:fit-content }
 .factory .mast { flex-wrap:wrap }
-@media(max-width:640px) { .factory .mast { gap:6px; padding:10px } .factory .wordmark { font-size:16px } .factory .mast wa-button::part(base) { padding-inline:6px } }
+@media(max-width:640px) {
+  .factory .mast { gap:6px; padding:12px }
+  .factory .brand { flex-basis:100%; font-size:22px; gap:8px; margin-bottom:6px }
+  .factory .section-name { font-size:13px; padding-left:8px }
+  .factory .mast wa-button::part(base) { padding-inline:6px }
+}
 
 /* Live activity */
 .factory .live-panel { margin:16px 0 }

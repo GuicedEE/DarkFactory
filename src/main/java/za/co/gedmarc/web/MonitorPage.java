@@ -30,7 +30,10 @@ public class MonitorPage extends DivSimple<MonitorPage> {
     public MonitorPage() {
         addClass("factory");
         var header = box("mast").setTag("header");
-        header.add(box("brand").add(new WaIcon<>("industry")).add(text("wordmark","Dark Factory")));
+        header.add(box("brand").setTag("h1")
+            .add(new WaIcon<>("user-secret").addAttribute("aria-hidden","true"))
+            .add(text("wordmark","<span>00</span>-Darkness").setTag("span"))
+            .add(new NgIf<>("administrator && panel").add(text("section-name","Administration").setTag("span"))));
         header.add(text("stamp","{{updated ? 'Updated ' + updated : 'Read-only monitor'}}"));
         header.add(new NgIf<>("administrator").add(new WaButton<>("{{panel ? 'Dashboard' : 'Administration'}}")
             .setPrefix(new WaIcon<>("sliders")).addAttribute("(click)","manage(panel ? '' : 'Users')")));
@@ -56,7 +59,6 @@ public class MonitorPage extends DivSimple<MonitorPage> {
         add(new NgIf<>("signedIn && loginError").add(text("notice","{{loginError}}").addAttribute("role","alert")));
         var main = box("workspace").setTag("main");
         main.add(text("eyebrow","OPERATIONS   /   {{signedIn ? account + (owner ? ' · ALL ORGANIZATIONS' : ' · MEMBER') : 'GUEST · PUBLIC REPOSITORIES'}}"));
-        main.add(text("heading","{{panel ? 'Administration' : 'Factory overview'}}").setTag("h1"));
         main.add(text("live-panel",MonitorConsole.LIVE));
         main.add(new NgIf<>("administrator && panel").add(text("administration",MonitorConsole.ADMIN + MonitorExecution.TEMPLATE)));
         main.add(new NgIf<>("!panel").add(text("sub","{{archive ? 'GitHub archive · Current states · Activity in local time' : 'Latest 500 events and 500 calls across all projects · Local time'}}")));
