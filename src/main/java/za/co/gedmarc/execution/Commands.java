@@ -44,6 +44,16 @@ public final class Commands {
             env.keySet().removeIf(name -> name.toUpperCase(Locale.ROOT).startsWith("GIT_"));
             env.put("GIT_TERMINAL_PROMPT","0");
             env.put("GCM_INTERACTIVE","Never");
+            if (!test && !harness && (command.equals("git push") || command.equals("git ls-remote"))
+                    && za.co.gedmarc.client.GithubRequests.executionEnabled()) {
+                // Only GitHub HTTPS operations in this process use the CLI credential helper.
+                env.put("GIT_CONFIG_COUNT","2");
+                env.put("GIT_CONFIG_KEY_0","credential.https://github.com.helper");
+                env.put("GIT_CONFIG_VALUE_0","");
+                env.put("GIT_CONFIG_KEY_1","credential.https://github.com.helper");
+                env.put("GIT_CONFIG_VALUE_1","!gh auth git-credential");
+                env.put("GH_PROMPT_DISABLED","1");
+            }
             if (test || prompt != null) {
                 var keep = Set.of("PATH","PATHEXT","JAVA_HOME","MAVEN_HOME","M2_HOME","HOME","USERPROFILE",
                     "TEMP","TMP","TMPDIR","WINDIR","SYSTEMROOT","COMSPEC","LANG","LOCALAPPDATA","APPDATA",

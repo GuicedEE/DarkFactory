@@ -108,6 +108,12 @@ class FactoryTest {
             execution.putHeader("Cookie",cookie);
             assertEquals(200,execution.sendJsonObject(draft).toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).statusCode());
             assertEquals(400,execution.sendJsonObject(draft).toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).statusCode());
+            var control=client.postAbs(url+"admin/board-control").putHeader("Sec-Fetch-Site","same-origin").putHeader("X-Factory-Admin","1");
+            var command=draft.copy().put("action","stop");
+            assertEquals(403,control.sendJsonObject(command).toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).statusCode());
+            control.putHeader("Cookie",cookie);
+            assertEquals(200,control.sendJsonObject(command).toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).statusCode());
+            assertEquals(400,control.sendJsonObject(command.put("action","all")).toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).statusCode());
             var change=new JsonObject().put("username","new-user").put("password",UUID.randomUUID().toString())
                 .put("create",true).put("organizations",new JsonArray().add("Example"));
             var edit=client.postAbs(url+"admin/users").putHeader("Sec-Fetch-Site","same-origin").putHeader("X-Factory-Admin","1");
@@ -217,6 +223,47 @@ class FactoryTest {
             assertTrue(factory.selected().await().atMost(timeout).stream().anyMatch(t->t.organization().equalsIgnoreCase(org) && t.mode()==Config.Mode.MONITOR));
         } finally {
             factory.select(org,23,false).await().atMost(timeout);
+        }
+    }
+
+    @Test void targetedBoardQueue(Vertx vertx) throws Exception {
+        Assumptions.assumeTrue(Main.launch!=null);
+        var calls=new CopyOnWriteArrayList<String>();
+        var first=new CompletableFuture<io.vertx.core.http.HttpServerResponse>();
+        var server=vertx.createHttpServer().requestHandler(req->{
+            calls.add(req.path());
+            if (calls.size()==1) first.complete(req.response());
+            else req.response().end(req.path().endsWith("/fields") ? "[{\"name\":\"Status\",\"id\":123}]" : "[]");
+        }).listen(0,"127.0.0.1").toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
+        var history=IGuiceContext.get(History.class);
+        var api=new Api(history,IGuiceContext.get(RestClients.class),"http://127.0.0.1:"+server.actualPort(),null);
+        var factory=new Factory(Main.launch.config(),api,history,IGuiceContext.get(Delivery.class));
+        var events=new za.co.gedmarc.orchestration.Events(factory,vertx);
+        var timeout=java.time.Duration.ofSeconds(5);
+        String org="queue-"+UUID.randomUUID().toString().substring(0,8);
+        try {
+            factory.select(org,41,true).await().atMost(timeout);
+            factory.select(org,42,true).await().atMost(timeout);
+            events.startBoard(org,41);
+            var response=first.get(5,TimeUnit.SECONDS);
+            events.startBoard(org,42);
+            factory.select(org,42,false).await().atMost(timeout);
+            events.stopBoard(org,42);
+            assertTrue(events.queuedBoards().isEmpty());
+            factory.select(org,41,false).await().atMost(timeout);
+            factory.select(org,41,true).await().atMost(timeout);
+            events.startBoard(org,41);
+            events.startBoard(org,41);
+            assertEquals(Set.of(org+"/41"),events.queuedBoards());
+            response.end("[{\"name\":\"Status\",\"id\":123}]");
+            for(int i=0;i<500 && !events.status().equals("Idle");i++) Thread.sleep(10);
+            assertEquals("Idle",events.status());
+            String prefix="/orgs/"+org+"/projectsV2/41/";
+            assertEquals(List.of(prefix+"fields",prefix+"items",prefix+"fields",prefix+"items"),calls);
+        } finally {
+            factory.select(org,41,false).await().atMost(timeout);
+            factory.select(org,42,false).await().atMost(timeout);
+            server.close();
         }
     }
 

@@ -8,6 +8,8 @@ import io.vertx.core.Vertx;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.util.concurrent.TimeUnit;
+import java.util.Set;
+import java.util.HashSet;
 import com.google.inject.name.Named;
 import com.guicedee.vertx.*;
 import org.apache.logging.log4j.LogManager;
@@ -22,8 +24,21 @@ public final class Events {
     @Inject @Named(REFRESH) VertxEventPublisher<String> refresh;
     private UniEmitter<? super Void> lifecycle;
     private boolean active, pending, closing;
+    private final Set<String> queued = new HashSet<>();
 
-    @Inject Events(Factory factory, Vertx vertx) {
+    public synchronized void startBoard(String organization,int project) {
+        if (closing) throw new IllegalStateException("Factory is stopping");
+        queued.add(Factory.key(organization,project));
+        drain();
+    }
+
+    public synchronized void stopBoard(String organization,int project) {
+        queued.remove(Factory.key(organization,project));
+    }
+
+    public synchronized Set<String> queuedBoards() { return Set.copyOf(queued); }
+
+    @Inject public Events(Factory factory, Vertx vertx) {
         this.factory = factory;
         this.vertx = vertx;
     }
@@ -62,10 +77,17 @@ public final class Events {
     }
 
     private synchronized void trigger() {
-        if (closing) return;
-        if (active) { pending = true; return; }
+        pending=true;
+        drain();
+    }
+
+    private void drain() {
+        if (closing || active || (!pending && queued.isEmpty())) return;
+        Set<String> targets=pending ? Set.of() : Set.copyOf(queued);
+        pending=false;
+        queued.clear();
         active = true;
-        factory.reconcile().subscribe().with(ignored -> finished(), error -> {
+        factory.reconcile(targets).subscribe().with(ignored -> finished(), error -> {
             LogManager.getLogger(Events.class).error("Reconciliation failed ({})",error.getClass().getSimpleName());
             finished();
         });
@@ -74,10 +96,7 @@ public final class Events {
     private synchronized void finished() {
         active = false;
         if (closing && lifecycle!=null) lifecycle.complete(null);
-        else if (pending) {
-            pending = false;
-            trigger();
-        }
+        else drain();
     }
 
     public synchronized void stop() {

@@ -55,6 +55,7 @@ public final class MonitorAdmin {
             boolean details=MonitorRouter.access(ctx).administrator();
             answer(ctx,history.pool().preparedQuery(ACTIVITY).execute(io.vertx.sqlclient.Tuple.of(details)).map(rows -> {
                 var data=new JsonObject(rows.iterator().next().getString("payload"));
+                if (details) data.put("queued",new JsonArray(java.util.List.copyOf(events.queuedBoards())));
                 return data.mergeIn(factory.activity(details)).put("state",events.status()).put("admin",details);
             }));
         });
@@ -75,6 +76,24 @@ public final class MonitorAdmin {
             var b=ctx.body().asJsonObject();
             answer(ctx,Future.fromCompletionStage(factory.select(b.getString("organization"),b.getInteger("project"),
                 b.getBoolean("enabled")).subscribeAsCompletionStage()).compose(v->settings()));
+        });
+        router.post("/api/monitor/admin/board-control").handler(ctx -> {
+            var body=ctx.body().asJsonObject();
+            String org=body.getString("organization","");
+            int project=body.getInteger("project",0);
+            String action=body.getString("action","");
+            if (org.length()>39 || !org.matches("[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*") || project<1 ||
+                    !java.util.Set.of("start","stop").contains(action)) {
+                ctx.response().setStatusCode(400).end();
+                return;
+            }
+            boolean start=action.equals("start");
+            answer(ctx,Future.fromCompletionStage(factory.select(org,project,start).subscribeAsCompletionStage())
+                .compose(v -> {
+                    if (start) events.startBoard(org,project);
+                    else events.stopBoard(org,project);
+                    return settings();
+                }));
         });
         router.post("/api/monitor/admin/execution").handler(ctx -> {
             var body=ctx.body().asJsonObject();
@@ -113,7 +132,8 @@ public final class MonitorAdmin {
     private Future<JsonObject> settings() {
         return users.accounts(null).compose(list->Future.fromCompletionStage(factory.plans.load().subscribeAsCompletionStage())
             .map(boards -> factory.plans.settings(boards).put("users",list).put("github",GithubRequests.enabled())
-                .put("gitAuth",!com.guicedee.client.Environment.getSystemPropertyOrEnvironment(config.githubTokenEnv(),"").isBlank()
-                    ? "Configured GitHub token" : GithubRequests.executionEnabled() ? "GitHub CLI" : "GitHub write access not configured")));
+                .put("gitAuth",GithubRequests.executionEnabled() ? "GitHub CLI" :
+                    !com.guicedee.client.Environment.getSystemPropertyOrEnvironment(config.githubTokenEnv(),"").isBlank()
+                    ? "Configured GitHub token" : "GitHub write access not configured")));
     }
 }

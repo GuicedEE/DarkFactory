@@ -155,7 +155,7 @@ def check_admin(page):
         "admin": True, "scans": 1, "issues": 1, "agents": 1, "state": "Running",
         "recent": [{"state": "STARTED", "ts": NOW, "organization": "Example", "project": 1}],
         "hours": [1, 2, 3, 4, 0, 1] * 4,
-        "tasks": [{"id": "a", "board": "Example #1", "title": "Example task", "issue": "Example/repo#1"}],
+        "tasks": [{"id": "a", "board": "Example #2", "title": "Example task", "issue": "Example/repo#1"}],
         "workers": [{"run": "a", "agent": "Builder", "role": "IMPLEMENTER", "model": "Example"}]}))
     settings = dict(github=True, teams=[], users=[dict(username="gedmarc", organizations=["*"], enabled=True)])
     settings.update(defaultRunner="Codex", maxIssues=2, maxAgents=4, gitAuth="Test",
@@ -164,6 +164,7 @@ def check_admin(page):
         template=dict(mode="MONITOR", label="dark-factory", concurrency=1, harness="", repositories=[],
             agents=[dict(name=role, role=role, model="Astra63", effort="Light", harness="", instructions="Test")
                     for role in ["IMPLEMENTER", "REVIEWER"]]))
+    controls = []
     requests = []
 
     def control(route):
@@ -176,6 +177,10 @@ def check_admin(page):
                 settings["users"].append(dict(username=data["username"], organizations=data["organizations"], enabled=True))
             elif action == "boards":
                 settings["teams"] = [dict(data, mode="MONITOR")]
+            elif action == "board-control":
+                assert data["organization"] == "Example" and data["project"] == 1
+                controls.append(data["action"])
+                settings["teams"][0]["enabled"] = data["action"] == "start"
             elif action == "execution":
                 plan = data["plan"]
                 agent = plan["agents"][0]
@@ -208,7 +213,11 @@ def check_admin(page):
     expect(page.locator(".feedback")).to_contain_text("Saved reader")
     click("Project boards")
     click("Select Board 1")
-    expect(page.get_by_role("button", name="Pause Board 1")).to_be_visible()
+    click("Stop Board 1")
+    click("Start Board 1")
+    expect(page.get_by_role("button", name="Stop Board 1")).to_be_visible()
+    expect(page.get_by_role("button", name="Start Board 2")).to_be_disabled()
+    assert controls == ["stop", "start"]
     click("Configure Board 1")
     page.set_viewport_size({"width": 375, "height": 800})
     page.locator(".exec-options select").first.select_option("RUN")

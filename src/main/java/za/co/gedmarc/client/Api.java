@@ -35,7 +35,8 @@ public final class Api {
     private Uni<Reply> github(History.Run run, String issue, String url, JsonObject body, HttpMethod method) {
         var input = new JsonObject().put("method",method.name()).put("url",url).put("body",body).put("issue",issue);
         return Call.trace(history,run,Call.Kind.GITHUB,null,null,input,call -> {
-            if ((token==null || token.isBlank()) && url.startsWith("https://api.github.com/") && GithubRequests.enabled()) {
+            if (url.startsWith("https://api.github.com/") && GithubRequests.enabled() &&
+                    (GithubRequests.executionEnabled() || token==null || token.isBlank())) {
                 String path=url.substring("https://api.github.com/".length());
                 boolean pages=method==HttpMethod.GET && path.contains("per_page=");
                 if (pages || GithubRequests.executionEnabled()) {

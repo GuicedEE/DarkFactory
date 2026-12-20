@@ -38,7 +38,9 @@ public final class Factory {
     private final Map<String,JsonObject> workers = new java.util.concurrent.ConcurrentHashMap<>();
     private final Set<String> paused = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
-    private static String key(String org,int project) {
+    private final Map<String,Long> stops = new java.util.concurrent.ConcurrentHashMap<>();
+
+    static String key(String org,int project) {
         return org.toLowerCase(Locale.ROOT)+"/"+project;
     }
 
@@ -58,9 +60,10 @@ public final class Factory {
         return data;
     }
 
-    private <T> Uni<T> track(Run run,Uni<T> task) {
+    private <T> Uni<T> track(Run run,long generation,Uni<T> task) {
         return Uni.createFrom().deferred(() -> {
-            if (paused.contains(key(run.team().organization(),run.team().project()))) return Uni.createFrom().nullItem();
+            String board=key(run.team().organization(),run.team().project());
+            if (paused.contains(board) || stops.getOrDefault(board,0L)!=generation) return Uni.createFrom().nullItem();
             active.put(run.id(),run);
             return task.onTermination().invoke(()->active.remove(run.id()));
         });
@@ -73,7 +76,14 @@ public final class Factory {
             INSERT INTO factory_board_selection(organization,project,enabled) VALUES($1,$2,$3)
             ON CONFLICT(organization,project) DO UPDATE SET enabled=excluded.enabled
             """).execute(io.vertx.sqlclient.Tuple.of(org.toLowerCase(Locale.ROOT),project,enabled)).toCompletionStage()))
-            .invoke(ignored->{ if (enabled) paused.remove(key(org,project)); else paused.add(key(org,project)); })
+            .invoke(ignored->{
+                String board=key(org,project);
+                if (enabled) paused.remove(board);
+                else {
+                    paused.add(board);
+                    stops.merge(board,1L,Long::sum);
+                }
+            })
             .replaceWithVoid();
     }
 
@@ -82,27 +92,43 @@ public final class Factory {
     }
 
     public Uni<Void> reconcile() {
-        return selected().chain(teams -> teams.isEmpty() ? Uni.createFrom().voidItem() :
-            Uni.join().all(teams.stream().map(this::scan).toList()).andCollectFailures().replaceWithVoid());
+        return reconcile(Set.of());
     }
 
-    private Uni<Void> scan(Orchestrator team) {
+    // A rapid stop/start must not revive issue work queued by an older scan.
+    Uni<Void> reconcile(Set<String> targets) {
+        return Uni.createFrom().deferred(() -> {
+            var generations=Map.copyOf(stops);
+            return selected().chain(teams -> {
+                var scans=new ArrayList<Uni<Void>>();
+                for (var team:teams) {
+                    String board=key(team.organization(),team.project());
+                    if (targets.isEmpty() || targets.contains(board))
+                        scans.add(scan(team,generations.getOrDefault(board,0L)));
+                }
+                return scans.isEmpty() ? Uni.createFrom().voidItem() :
+                    Uni.join().all(scans).andCollectFailures().replaceWithVoid();
+            });
+        });
+    }
+
+    private Uni<Void> scan(Orchestrator team,long generation) {
         var run = new Run(team,null);
-        return track(run,api.scan(run)).onItem().ifNotNull().call(board -> history.recordEvent(run,null,SCANNED,new JsonObject()
+        return track(run,generation,api.scan(run)).onItem().ifNotNull().call(board -> history.recordEvent(run,null,SCANNED,new JsonObject()
                 .put("items",board.items()).put("ready",board.ready().size()).put("mode",team.mode().name())))
             .onFailure().call(error -> failure(run,null,error))
             .chain(board -> {
                 if (board==null || team.mode()==Mode.MONITOR) return Uni.createFrom().voidItem();
                 var tasks = board.ready().stream().filter(i -> team.files().containsKey(i.key()))
-                    .map(i -> schedule(team,i,run.id())).toList();
+                    .map(i -> schedule(team,i,run.id(),generation)).toList();
                 if (tasks.isEmpty()) return Uni.createFrom().voidItem();
                 return Uni.join().all(tasks).usingConcurrencyOf(team.concurrency()).andCollectFailures().replaceWithVoid();
             });
     }
 
-    private Uni<Void> schedule(Orchestrator team,Issue issue,UUID scan) {
+    private Uni<Void> schedule(Orchestrator team,Issue issue,UUID scan,long generation) {
         var run=new Run(team,issue);
-        return issues.run(track(run,dispatch(run,scan)));
+        return issues.run(track(run,generation,dispatch(run,scan)));
     }
 
     private Uni<Void> dispatch(Run run, UUID scan) {

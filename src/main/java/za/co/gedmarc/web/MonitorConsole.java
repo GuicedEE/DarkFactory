@@ -135,6 +135,27 @@ final class MonitorConsole {
             finally {this.saving=false;this.cd.markForCheck();}
         }
 
+        boardState(b:any) {
+            const busy=this.pulse?.tasks?.some((t:any)=>t.board.toLowerCase()===(b.organization+' #'+b.project).toLowerCase());
+            if(busy) return b.enabled?'Running':'Finishing';
+            if(this.pulse?.queued?.includes(b.key)) return 'Queued';
+            return b.enabled?'Selected':'Stopped';
+        }
+
+        async controlBoard(b:any,action:string) {
+            if(this.saving) return;
+            const name=b.organization+' #'+b.project;
+            if(action==='start' && b.mode==='RUN' && !confirm('Start '+name+'? Eligible issues can run agents, update GitHub and push changes.')) return;
+            this.saving=true;
+            this.problem=this.notice='';
+            try {
+                this.applySettings(await this.command('board-control',{organization:b.organization,project:b.project,action}));
+                this.notice=action==='start'?'Scan requested for '+name+'. See Live activity.':'Stopped '+name+'. Active issues will finish.';
+                this.activity();
+            } catch {this.problem='Could not '+action+' '+name+'. Refresh and check the board settings.';}
+            finally {this.saving=false;this.cd.markForCheck();}
+        }
+
         async scanNow() {
             if(this.saving || !confirm('Scan all selected boards now? RUN boards may start configured work.')) return;
             this.saving=true;
@@ -261,7 +282,7 @@ final class MonitorConsole {
             <div class="admin-line"><h2>Board selection</h2>
               <button class="action-btn" [disabled]="saving" (click)="scanNow()">Scan selected boards</button>
             </div>
-            <p>Monitor scans for eligible issues. Run also dispatches work within the configured file and test scope. Pausing lets active work finish.</p>
+            <p>{{catalog.gitAuth}} · Start selects and scans one board. Monitor only checks eligibility. Run dispatches scoped issues. Stop prevents new work and lets active issues finish.</p>
             <div class="board-add">
               <label>Board owner<input placeholder="Organization" [(ngModel)]="boardOwner"></label>
               <label>Board number<input type="number" min="1" step="1" [(ngModel)]="boardNumber"></label>
@@ -271,9 +292,12 @@ final class MonitorConsole {
               <div class="board-row">
                 <div><strong>{{b.title}}</strong><small>{{b.organization}} / #{{b.project}}</small></div>
                 <span class="mode-tag">{{b.mode}}</span>
-                <span [class.on]="b.enabled">{{b.enabled?'Selected':'Paused'}}</span>
+                <span [class.on]="b.enabled">{{boardState(b)}}</span>
                 <button [disabled]="saving" [attr.aria-label]="'Configure '+b.title" (click)="configureBoard(b)">Configure</button>
-                <button [disabled]="saving" [attr.aria-label]="(b.enabled?'Pause ':'Select ')+b.title" (click)="toggleBoard(b)">{{b.enabled?'Pause':'Select'}}</button>
+                <button [disabled]="saving" [attr.aria-label]="(b.enabled?'Stop ':'Select ')+b.title"
+                  (click)="b.enabled?controlBoard(b,'stop'):toggleBoard(b)">{{b.enabled?'Stop':'Select'}}</button>
+                <button class="action-btn" [disabled]="saving || ['Running','Queued','Finishing'].includes(boardState(b))"
+                  [attr.aria-label]="'Start '+b.title" (click)="controlBoard(b,'start')">Start</button>
               </div>
             }
           </section>
