@@ -19,6 +19,7 @@ import javax.crypto.spec.PBEKeySpec;
 /** One locally provisioned owner. Missing or malformed credentials leave guest access only. */
 @Singleton
 public final class MonitorOwner implements AuthenticationProvider {
+    static final String USERNAME = "gedmarc";
     final io.vertx.ext.web.sstore.LocalSessionStore sessions;
 
     @com.google.inject.Inject public MonitorOwner(Vertx vertx) {
@@ -35,8 +36,8 @@ public final class MonitorOwner implements AuthenticationProvider {
     @Override public Future<User> authenticate(Credentials credentials) {
         long now = System.currentTimeMillis();
         long next = nextAttempt.get();
-        if (!(credentials instanceof UsernamePasswordCredentials login) || !"owner".equals(login.getUsername())
-                || login.getPassword()==null || login.getPassword().length()>512
+        if (!(credentials instanceof UsernamePasswordCredentials login) || !USERNAME.equals(login.getUsername())
+                || login.getPassword()==null || login.getPassword().isEmpty() || login.getPassword().length()>512
                 || now<next || !nextAttempt.compareAndSet(next,now+1500))
             return Future.failedFuture("Login refused");
         return Vertx.currentContext().executeBlocking(() -> {
@@ -48,7 +49,7 @@ public final class MonitorOwner implements AuthenticationProvider {
             try {
                 byte[] actual = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
                 if (!MessageDigest.isEqual(expected,actual)) throw new SecurityException();
-                return User.fromName("owner");
+                return User.fromName(USERNAME);
             } finally {
                 spec.clearPassword();
             }

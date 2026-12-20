@@ -20,16 +20,18 @@ public final class MonitorLogin {
     public Uni<Response> login(RoutingContext ctx) {
         ctx.response().putHeader("Cache-Control","no-store");
         if (!MonitorRouter.local(ctx)) throw new ForbiddenException();
-        String password;
+        String username, password;
         try {
-            password=ctx.body().asJsonObject().getString("password");
+            var body=ctx.body().asJsonObject();
+            username=body.getString("username","");
+            password=body.getString("password","");
         } catch (RuntimeException malformed) {
             throw new BadRequestException();
         }
-        return Uni.createFrom().completionStage(provider.authenticate(new UsernamePasswordCredentials("owner",password))
+        return Uni.createFrom().completionStage(provider.authenticate(new UsernamePasswordCredentials(username,password))
             .compose(user -> {
                 var session=provider.sessions.createSession(1800000);
-                session.put("monitor.role","owner");
+                session.put("monitor.username",username);
                 return provider.sessions.put(session).map(ignored -> {
                     ctx.response().addCookie(cookie(session.id()));
                     return Response.ok("owner").build();

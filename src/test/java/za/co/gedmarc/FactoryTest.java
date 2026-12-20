@@ -70,11 +70,20 @@ class FactoryTest {
         var client=io.vertx.ext.web.client.WebClient.create(vertx);
         try {
             var url="http://127.0.0.1:"+port+"/api/monitor/";
-            var guest=client.getAbs(url+"history").putHeader("Sec-Fetch-Site","same-origin").send()
+            var guest=client.getAbs(url+"history").putHeader("Sec-Fetch-Site","same-origin")
+                .putHeader("X-Monitor-Role","owner").putHeader("Cookie","factory.monitor=owner").send()
                 .toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
             assertEquals("guest",guest.getHeader("X-Monitor-Role"));
+            for (var attempt : List.of(new JsonObject().put("password",password),
+                    new JsonObject().put("username","owner").put("password",password).put("role","owner"),
+                    new JsonObject().put("username","gedmarc"))) {
+                var denied=client.postAbs(url+"login").putHeader("Sec-Fetch-Site","same-origin")
+                    .sendJsonObject(attempt).toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
+                assertEquals(401,denied.statusCode());
+                assertNull(denied.getHeader("set-cookie"));
+            }
             var login=client.postAbs(url+"login").putHeader("Sec-Fetch-Site","same-origin")
-                .sendJsonObject(new JsonObject().put("password",password))
+                .sendJsonObject(new JsonObject().put("username","gedmarc").put("password",password))
                 .toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
             assertEquals(200,login.statusCode(),login.bodyAsString());
             assertEquals("owner",login.bodyAsString());

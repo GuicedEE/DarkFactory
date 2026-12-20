@@ -63,20 +63,20 @@ import com.jwebmp.core.base.html.DivSimple;
     """)
 @NgOnInit("new BroadcastChannel('factory-access').onmessage=()=>location.reload(); this.refresh();")
 @NgMethod(MonitorRange.METHODS + MonitorInsights.METHODS + """
-    async authenticate(input?:HTMLInputElement) {
+    async authenticate(input?:HTMLInputElement,username='') {
         if (this.signing) return;
         this.signing=true;
         this.loginError='';
         try {
             const response=await fetch('/api/monitor/'+(input?'login':'logout'),{
                 method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',
-                body:JSON.stringify(input ? {password:input.value} : {}),signal:AbortSignal.timeout(10000)
+                body:JSON.stringify(input ? {username,password:input.value} : {}),signal:AbortSignal.timeout(10000)
             });
             if (!response.ok || await response.text()!==(input?'owner':'guest')) throw new Error();
             new BroadcastChannel('factory-access').postMessage('reload');
             location.reload();
         } catch {
-            this.loginError=input?'Sign-in failed. Check your password or local owner setup.':'Sign-out failed. Please retry.';
+            this.loginError=input?'Sign-in failed. Check your username and password.':'Sign-out failed. Please retry.';
         } finally {
             if (input) input.value='';
             this.signing=false;

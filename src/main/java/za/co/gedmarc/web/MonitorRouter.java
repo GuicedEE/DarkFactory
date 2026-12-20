@@ -51,7 +51,7 @@ public final class MonitorRouter implements VertxRouterConfigurator<MonitorRoute
     }
 
     static boolean owner(RoutingContext ctx) {
-        return local(ctx) && ctx.session()!=null && "owner".equals(ctx.session().get("monitor.role"));
+        return local(ctx) && ctx.session()!=null && MonitorOwner.USERNAME.equals(ctx.session().get("monitor.username"));
     }
 
     @Override public Router builder(Router router) {

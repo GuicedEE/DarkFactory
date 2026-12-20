@@ -39,13 +39,16 @@ public class MonitorPage extends DivSimple<MonitorPage> {
         header.add(new NgIf<>("owner").add(new WaButton<>("Sign out").setPrefix(new WaIcon<>("right-from-bracket"))
             .addAttribute("(click)","authenticate()").addAttribute("[disabled]","signing")));
         add(header);
-        var login=box("login").setTag("form").addAttribute("(submit)","$event.preventDefault(); authenticate(password)");
+        var login=box("login").setTag("form").addAttribute("(submit)","$event.preventDefault(); authenticate(password,username.value)");
         login.add(text("name","Owner sign-in"));
         login.add(text("sub","Access all organizations, private repositories and factory logs."));
-        login.add(new Input<>().addAttribute("#password","").addAttribute("type","password")
+        login.add(new Input<>().addAttribute("#username","").addAttribute("name","username").addAttribute("type","text")
+            .addAttribute("placeholder","Username").addAttribute("aria-label","Username")
+            .addAttribute("autocomplete","username").addAttribute("required","required"));
+        login.add(new Input<>().addAttribute("#password","").addAttribute("name","password").addAttribute("type","password")
             .addAttribute("placeholder","Owner password").addAttribute("aria-label","Owner password")
             .addAttribute("autocomplete","current-password").addAttribute("required","required"));
-        login.add(new WaButton<>("Continue").addAttribute("(click)","authenticate(password)").addAttribute("[disabled]","signing"));
+        login.add(new WaButton<>("Continue").addAttribute("type","submit").addAttribute("[disabled]","signing"));
         login.add(new NgIf<>("loginError").add(text("sub","{{loginError}}").addAttribute("role","alert")));
         add(new NgIf<>("loginOpen && !owner").add(login));
         add(new NgIf<>("owner && loginError").add(text("notice","{{loginError}}").addAttribute("role","alert")));

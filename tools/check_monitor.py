@@ -144,6 +144,28 @@ def check(page):
     assert page.evaluate("document.body.scrollWidth") == 375
 
 
+def check_login(page):
+    page.clock.set_fixed_time(NOW)
+    page.route(URL + "/api/monitor/**", fixture)
+    page.route(URL + "/api/monitor/history", lambda route: route.fulfill(
+        json={"events": [], "calls": []}, headers={"X-GitHub-History": "enabled", "X-Monitor-Role": "guest"}))
+    page.route(URL + "/api/monitor/login", lambda route: route.fulfill(status=401, body="denied"))
+    page.goto(URL, wait_until="domcontentloaded")
+    page.get_by_role("button", name="Sign in").click()
+    username = page.get_by_label("Username", exact=True)
+    password = page.get_by_label("Owner password")
+    expect(username).to_have_value("")
+    expect(password).to_have_attribute("type", "password")
+    username.fill("gedmarc")
+    password.fill("test-only")
+    with page.expect_request(URL + "/api/monitor/login", timeout=4000) as sent:
+        page.get_by_role("button", name="Continue").click()
+    assert sent.value.post_data_json == {"username": "gedmarc", "password": "test-only"}
+    expect(page.get_by_role("alert")).to_be_visible()
+    expect(password).to_have_value("")
+    expect(page.get_by_role("button", name="Calls")).to_have_count(0)
+
+
 def check_owners(page):
     page.clock.set_fixed_time(NOW)
     private = dict(issue(2, 1, "OPEN"), repository="OtherOrg/repo-2",
@@ -197,6 +219,7 @@ if __name__ == "__main__":
         browser = pw.chromium.launch(channel="msedge")
         try:
             check(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))
+            check_login(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))
             check_owners(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))
             check_estimates(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))
         finally:

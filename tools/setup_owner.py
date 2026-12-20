@@ -19,4 +19,4 @@ if __name__ == "__main__":
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as out:
         out.write(base64.b64encode(salt) + b":" + base64.b64encode(digest))
-    print("Owner login enabled. Use the sign-in button in the monitor.")
+    print("Owner login enabled. Sign in to the monitor as gedmarc.")
