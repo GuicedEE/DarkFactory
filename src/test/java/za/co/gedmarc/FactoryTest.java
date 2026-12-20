@@ -38,6 +38,7 @@ class FactoryTest {
     @BeforeAll static void bootstrap() throws Exception {
         if (Environment.getSystemPropertyOrEnvironment("FACTORY_TEST_DB", "").isBlank()) return;
         System.setProperty("FACTORY_FIXTURE_KEY", "fixture-only");
+        System.setProperty("FACTORY_MONITOR_ENABLED","true");
         var config = Config.parse(Files.readString(Path.of("factory.example.json"))
             .replace("DARK_FACTORY_DATABASE_URL","FACTORY_TEST_DB"));
         System.setProperty("GUICEDEE_DISCOVERY_MODE","spi");
@@ -50,11 +51,45 @@ class FactoryTest {
     @AfterAll static void shutdown() {
         if (Main.launch!=null) {
             System.clearProperty("FACTORY_FIXTURE_KEY");
+            System.clearProperty("FACTORY_MONITOR_ENABLED");
             IGuiceContext.instance().destroy();
         }
     }
 
     String example() throws Exception { return Files.readString(Path.of("factory.example.json")); }
+
+    @Test void ownerSession(Vertx vertx) throws Exception {
+        Assumptions.assumeTrue(Main.launch!=null);
+        var file=directory.resolve("owner.pbkdf2");
+        System.setProperty("FACTORY_OWNER_FILE",file.toString());
+        var password=UUID.randomUUID().toString();
+        var spec=new javax.crypto.spec.PBEKeySpec(password.toCharArray(),new byte[16],600000,256);
+        var digest=javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec);
+        Files.writeString(file,Base64.getEncoder().encodeToString(new byte[16])+":"+Base64.getEncoder().encodeToString(digest.getEncoded()));
+        int port=Integer.parseInt(Environment.getSystemPropertyOrEnvironment("HTTP_PORT","8080"));
+        var client=io.vertx.ext.web.client.WebClient.create(vertx);
+        try {
+            var url="http://127.0.0.1:"+port+"/api/monitor/";
+            var guest=client.getAbs(url+"history").putHeader("Sec-Fetch-Site","same-origin").send()
+                .toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
+            assertEquals("guest",guest.getHeader("X-Monitor-Role"));
+            var login=client.postAbs(url+"login").putHeader("Sec-Fetch-Site","same-origin")
+                .sendJsonObject(new JsonObject().put("password",password))
+                .toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
+            assertEquals(200,login.statusCode(),login.bodyAsString());
+            assertEquals("owner",login.bodyAsString());
+            var cookie=login.getHeader("set-cookie").split(";")[0];
+            var history=client.getAbs(url+"history").putHeader("Sec-Fetch-Site","same-origin").putHeader("Cookie",cookie);
+            assertEquals("owner",history.send().toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).getHeader("X-Monitor-Role"));
+            var logout=client.postAbs(url+"logout").putHeader("Sec-Fetch-Site","same-origin").putHeader("Cookie",cookie)
+                .send().toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
+            assertEquals(200,logout.statusCode());
+            assertEquals("guest",history.send().toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).getHeader("X-Monitor-Role"));
+        } finally {
+            client.close();
+            System.clearProperty("FACTORY_OWNER_FILE");
+        }
+    }
 
     @Test void monitorResourcesAreDiscoveredWithoutScanning() throws Exception {
         var assets = com.jwebmp.core.base.angular.services.compiler.CompilerResource.find(null, "src/assets/**");

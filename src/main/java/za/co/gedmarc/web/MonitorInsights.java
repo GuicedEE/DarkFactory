@@ -93,7 +93,7 @@ final class MonitorInsights {
 
         observations(items:any[],boards:any[],allowUnassigned:boolean) {
             const nodes=new Set(items.map(r=>r.node));
-            const keys=new Set(items.map(r=>r.organization+'/'+r.project+'/'+r.issue));
+            const keys=new Set(items.map(r=>r.boardOrg+'/'+r.project+'/'+r.issue));
             const projects=new Set(boards.map(b=>b.organization+'/'+b.project));
             const entries=this.reports.filter(r=>nodes.has(r.issue_id) && this.inside(r.day));
             const failures=new Set<string>();

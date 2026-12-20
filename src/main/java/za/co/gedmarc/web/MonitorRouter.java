@@ -4,6 +4,9 @@ import com.guicedee.client.Environment;
 import com.guicedee.client.IGuiceContext;
 import com.guicedee.vertx.web.spi.VertxRouterConfigurator;
 import io.vertx.ext.web.Router;
+import io.vertx.ext.web.RoutingContext;
+import io.vertx.ext.web.handler.SessionHandler;
+import io.vertx.core.http.CookieSameSite;
 import za.co.gedmarc.history.History;
 
 public final class MonitorRouter implements VertxRouterConfigurator<MonitorRouter> {
@@ -40,7 +43,32 @@ public final class MonitorRouter implements VertxRouterConfigurator<MonitorRoute
         return Boolean.parseBoolean(Environment.getSystemPropertyOrEnvironment("FACTORY_MONITOR_ENABLED","false"));
     }
 
+    static boolean local(RoutingContext ctx) {
+        var request = ctx.request();
+        return enabled() && "same-origin".equals(request.getHeader("Sec-Fetch-Site"))
+            && request.remoteAddress().isInetSocket() && "127.0.0.1".equals(request.remoteAddress().hostAddress())
+            && request.authority().host().matches("localhost|127[.]0[.]0[.]1");
+    }
+
+    static boolean owner(RoutingContext ctx) {
+        return local(ctx) && ctx.session()!=null && "owner".equals(ctx.session().get("monitor.role"));
+    }
+
     @Override public Router builder(Router router) {
+        if (!enabled()) {
+            router.get("/api/monitor/*").handler(ctx -> ctx.response().setStatusCode(403).end());
+            return router;
+        }
+        var sessions=SessionHandler.create(IGuiceContext.get(MonitorOwner.class).sessions)
+            .setSessionCookieName("factory.monitor").setSessionCookiePath("/api/monitor")
+            .setCookieHttpOnlyFlag(true).setCookieSameSite(CookieSameSite.STRICT)
+            .setNagHttps(false).setLazySession(true).setSessionTimeout(1800000);
+        router.get("/api/monitor/*").order(-5).handler(ctx -> {
+            ctx.response().putHeader("Cache-Control","no-store");
+            if (!local(ctx)) ctx.response().setStatusCode(403).end();
+            else if (ctx.request().getCookie("factory.monitor")==null) ctx.next();
+            else sessions.handle(ctx);
+        });
         boolean archive = Boolean.parseBoolean(Environment.getSystemPropertyOrEnvironment("FACTORY_GITHUB_HISTORY","false"));
         if (archive) GithubArchive.install(router);
         router.get("/api/monitor/history").handler(ctx -> {
@@ -50,6 +78,12 @@ public final class MonitorRouter implements VertxRouterConfigurator<MonitorRoute
                 return;
             }
             if (archive) response.putHeader("X-GitHub-History","enabled");
+            if (!owner(ctx)) {
+                response.putHeader("X-Monitor-Role","guest").putHeader("Content-Type","application/json")
+                    .end("{\"events\":[],\"calls\":[]}");
+                return;
+            }
+            response.putHeader("X-Monitor-Role","owner");
             snapshot(IGuiceContext.get(History.class))
                 .onSuccess(payload -> response.putHeader("Content-Type","application/json")
                     .end(payload))

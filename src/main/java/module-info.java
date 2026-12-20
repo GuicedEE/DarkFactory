@@ -17,6 +17,9 @@ module darkfactory {
 
         requires com.guicedee.guicedinjection;
         requires com.guicedee.rest.client;
+        requires com.guicedee.rest;
+        requires jakarta.annotation;
+        requires io.vertx.auth.common;
         requires com.guicedee.persistence;
         requires io.vertx.web.client;
         requires com.guicedee.vertx.web;
@@ -33,7 +36,7 @@ module darkfactory {
         opens za.co.gedmarc.delivery to com.google.guice;
         opens za.co.gedmarc.history to com.google.guice;
         opens za.co.gedmarc.orchestration to com.google.guice, com.guicedee.vertx, com.guicedee.guicedinjection;
-        opens za.co.gedmarc.web to com.google.guice, com.guicedee.vertx, com.guicedee.guicedinjection,
+        opens za.co.gedmarc.web to com.guicedee.rest, com.google.guice, com.guicedee.vertx, com.guicedee.guicedinjection,
             com.jwebmp.core, com.jwebmp.core.angular, com.jwebmp.core.base.angular.client, tools.jackson.databind;
         provides com.jwebmp.core.base.angular.services.AngularResourceProvider with za.co.gedmarc.web.MonitorResources;
         provides com.jwebmp.core.services.IPageConfigurator with za.co.gedmarc.web.MonitorResources;

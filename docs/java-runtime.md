@@ -176,7 +176,15 @@ Use `localhost` for local kit previews. The linked Font Awesome service returned
 
 ### Running the monitor
 
-Start the application without `--once` and open the configured HTTP port. The dashboard reads `GET /api/monitor/history` on load and on Refresh. This does not trigger a reconciliation. History access defaults to HTTP 403. Set `FACTORY_MONITOR_ENABLED=true` only on a private installation or behind an authenticated gateway. The switch enables the endpoint for anyone who can reach the server. It provides no authentication. Keep the application port private and require operator access to the whole origin before hosting at `factory.guiced.net`. Manage certificates and licensed asset credentials outside this checkout.
+Start the application without `--once` and open the configured HTTP port. The dashboard reads `GET /api/monitor/history` on load and on Refresh. This does not trigger a reconciliation. History access defaults to HTTP 403. For local use set `FACTORY_MONITOR_ENABLED=true` and bind to `127.0.0.1`. The API checks for a same-origin loopback browser request. Keep this installation off forwarding proxies and public hosts.
+
+#### Guest and owner access
+
+Guests see only explicitly public repositories on explicitly public boards. Missing visibility, private boards, linked work that might reference other repositories, and factory logs are restricted to the owner. Organization names come from the first segment of the repository path. A board spanning organizations appears under each relevant owner when grouped.
+
+Run `python tools/setup_owner.py` once in a terminal as the account running the monitor. Choose a password at the hidden prompts, then use **Sign in** in the header. The single owner can access every organization and all factory views. No restart is needed. The tool creates a salted PBKDF2-SHA256 verifier in `~/.darkfactory/owner.pbkdf2` (override with `FACTORY_OWNER_FILE`). Keep it outside the web root and checkout with permissions limited to the service account. It will not overwrite an existing file. Guiced REST handles login and logout. The local session expires after 30 minutes of inactivity or on server restart.
+
+Repository and project visibility reflect the last import. Run `python tools/import_github.py --visibility-only` to refresh access metadata for archived records after GitHub visibility changes, then refresh the dashboard. The monitor does not check GitHub on each request.
 
 The scorecards cover the latest 500 events and 500 calls independently across configured projects. Counts and timelines may omit older activity. Known cost combines priced calls, including estimates. Inspect a call for its cost source, token counts, timing and result. Raw prompts, outputs, standard error, event detail and provider usage documents stay in PostgreSQL.
 

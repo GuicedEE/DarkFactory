@@ -41,6 +41,10 @@
         </dependency>
         <dependency>
             <groupId>com.guicedee</groupId>
+            <artifactId>rest</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.guicedee</groupId>
             <artifactId>rest-client</artifactId>
         </dependency>
         <dependency>

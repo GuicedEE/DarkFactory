@@ -27,7 +27,7 @@ def fixture(route):
                       tokens_in=30, tokens_out=15, cached=8, cache_write=2, aic=2.5, cost_usd=0.25),
                  dict(id="c2", run_id="b", kind="MODEL", ts=NOW, state="DONE", ms=60000,
                       organization="Example", project=2, issue="Example/repo-1#1", aic=1, cost_usd=0.5)]
-        route.fulfill(json={"events": [], "calls": calls}, headers={"X-GitHub-History": "enabled"})
+        route.fulfill(json={"events": [], "calls": calls}, headers={"X-GitHub-History": "enabled", "X-Monitor-Role": "owner"})
     elif url.endswith("/projects"):
         route.fulfill(json={
             "reports": [{"issue_id": "1", "ts": NOW, "seconds": 90, "tokens": 145},
@@ -144,6 +144,27 @@ def check(page):
     assert page.evaluate("document.body.scrollWidth") == 375
 
 
+def check_owners(page):
+    page.clock.set_fixed_time(NOW)
+    private = dict(issue(2, 1, "OPEN"), repository="OtherOrg/repo-2",
+                   issue="OtherOrg/repo-2#2", visibility="PRIVATE")
+    page.route(URL + "/api/monitor/**", fixture)
+    page.route(URL + "/api/monitor/projects", lambda route: route.fulfill(
+        json={"boards": [board(1, "OPEN")], "issues": [issue(1, 1, "OPEN"), private]}))
+    page.goto(URL, wait_until="domcontentloaded")
+    expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+    expect(page.get_by_label("Organization", exact=True).locator("option")).to_have_text(
+        ["All", "Example", "OtherOrg"])
+    expect(page.get_by_label("Repository", exact=True)).to_contain_text("OtherOrg/repo-2 · Private")
+    page.get_by_label("Group by", exact=True).select_option(value="organization")
+    expect(page.locator(".project-group")).to_have_count(2)
+    page.locator(".project-tile").filter(has_text="OtherOrg").click()
+    page.get_by_role("button", name="View issues").click()
+    expect(page.locator(".record")).to_have_count(1)
+    expect(page.locator(".record")).to_contain_text("Private repository")
+    expect(page.locator(".archive .restricted")).to_have_text("Private repository")
+
+
 def check_estimates(page):
     page.clock.set_fixed_time(NOW)
     usage = dict(ts=NOW, tokens_in=1_000_000, cached=2_000_000, tokens_out=100_000)
@@ -155,7 +176,7 @@ def check_estimates(page):
                 harness="Codex", model="gpt-6.3-astra", organization="Example", project=1,
                 issue="Example/repo-1#1", aic=0)
     page.route(URL + "/api/monitor/history", lambda route: route.fulfill(
-        json={"events": [], "calls": [call]}, headers={"X-GitHub-History": "enabled"}))
+        json={"events": [], "calls": [call]}, headers={"X-GitHub-History": "enabled", "X-Monitor-Role": "owner"}))
     page.route(URL + "/api/monitor/projects", lambda route: route.fulfill(
         json={"reports": reports, "boards": [board(1, "OPEN")],
               "issues": [issue(i, 1, "OPEN") for i in range(1, 5)]}))
@@ -176,6 +197,7 @@ if __name__ == "__main__":
         browser = pw.chromium.launch(channel="msedge")
         try:
             check(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))
+            check_owners(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))
             check_estimates(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))
         finally:
             browser.close()

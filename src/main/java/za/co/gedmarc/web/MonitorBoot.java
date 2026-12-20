@@ -17,6 +17,12 @@ import com.jwebmp.core.base.html.DivSimple;
 @NgImportReference(value="SecurityContext", reference="@angular/core")
 @NgField(MonitorRange.FIELDS + MonitorInsights.FIELDS + """
     private cd = inject(ChangeDetectorRef);
+    owner=false;
+    signing=false;
+    loginOpen=false;
+    loginError='';
+    previousOrg='';
+    private visibility=new Map<string,string>();
     busy = false;
     error = '';
     updated = '';
@@ -55,8 +61,34 @@ import com.jwebmp.core.base.html.DivSimple;
     workError = '';
     private pending?: AbortController;
     """)
-@NgOnInit("this.refresh();")
+@NgOnInit("new BroadcastChannel('factory-access').onmessage=()=>location.reload(); this.refresh();")
 @NgMethod(MonitorRange.METHODS + MonitorInsights.METHODS + """
+    async authenticate(input?:HTMLInputElement) {
+        if (this.signing) return;
+        this.signing=true;
+        this.loginError='';
+        try {
+            const response=await fetch('/api/monitor/'+(input?'login':'logout'),{
+                method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',
+                body:JSON.stringify(input ? {password:input.value} : {}),signal:AbortSignal.timeout(10000)
+            });
+            if (!response.ok || await response.text()!==(input?'owner':'guest')) throw new Error();
+            new BroadcastChannel('factory-access').postMessage('reload');
+            location.reload();
+        } catch {
+            this.loginError=input?'Sign-in failed. Check your password or local owner setup.':'Sign-out failed. Please retry.';
+        } finally {
+            if (input) input.value='';
+            this.signing=false;
+            this.cd.markForCheck();
+        }
+    }
+
+    repositoryLabel(repo:string) {
+        const visibility=this.visibility.get(repo);
+        return repo+(visibility && visibility!=='PUBLIC' ? ' · '+(visibility==='PRIVATE'?'Private':visibility) : '');
+    }
+
     async refresh() {
         if (this.busy) return;
         this.busy = true;
@@ -68,6 +100,14 @@ import com.jwebmp.core.base.html.DivSimple;
                 return;
             }
             if (!response.ok) throw new Error();
+            const owner=response.headers.get('X-Monitor-Role')==='owner';
+            if (this.updated && owner!==this.owner) { location.reload(); return; }
+            if (!this.updated && owner) {
+                // Discard the rendered private snapshot when the session can have expired.
+                setTimeout(()=>location.reload(),1800000);
+                window.addEventListener('pageshow',e=>{ if (e.persisted) location.reload(); });
+            }
+            this.owner=owner;
             const data = await response.json();
             if (response.headers.has('X-GitHub-History')) {
                 const index = await fetch('/api/monitor/projects', {cache:'no-store',signal:AbortSignal.timeout(15000)});
@@ -77,10 +117,11 @@ import com.jwebmp.core.base.html.DivSimple;
                 const dated=(r:any)=>({...r,day:this.day(new Date(r.ts))});
                 this.reports=(archive.reports || []).map((r:any)=>this.price(dated(r),true));
                 this.execution=(archive.execution || []).map((r:any)=>this.price(dated(r)));
-                this.projects = archive.issues.map((r:any)=>({...r,
+                this.projects = archive.issues.map((r:any)=>({...r,boardOrg:r.board_org??r.organization,organization:r.repository.split('/')[0],
                     days:[r.created,r.closed,r.ts,...r.activity].filter(Boolean).map(t=>this.day(new Date(t))),
                     workDays:r.activity.map((t:string)=>this.day(new Date(t)))}));
-                this.organizations = [...new Set<string>(this.boards.map(b=>b.organization))].sort();
+                this.organizations = [...new Set<string>(this.projects.map(b=>b.organization))].sort();
+                this.visibility=new Map(this.projects.map(r=>[r.repository,r.visibility]));
                 if (!this.updated && this.boards.length) this.section = 'Projects';
             }
             this.allEvents=data.events;
@@ -120,6 +161,8 @@ import com.jwebmp.core.base.html.DivSimple;
     openBoard(b:any, issue='') {
         this.projectQuery=this.query;
         this.previousRepo=this.repository;
+        this.previousOrg=this.organization;
+        if (b?.org) this.organization=b.org;
         this.query=issue;
         this.board=b;
         if (b?.repo) this.repository=b.repo;
@@ -133,6 +176,7 @@ import com.jwebmp.core.base.html.DivSimple;
         this.board=undefined;
         this.query=this.projectQuery;
         this.repository=this.previousRepo;
+        this.organization=this.previousOrg;
         this.filter();
     }
 
@@ -202,30 +246,30 @@ import com.jwebmp.core.base.html.DivSimple;
             if (!runtimeDays.has(key)) runtimeDays.set(key,[]);
             runtimeDays.get(key)!.push(r.day);
         }
-        for (const r of scope) r.factoryDays=runtimeDays.get(r.organization+'/'+r.project+'/'+r.issue) || [];
+        for (const r of scope) r.factoryDays=runtimeDays.get(r.boardOrg+'/'+r.project+'/'+r.issue) || [];
         const byProject=new Map<string,any[]>();
         for(const r of scope) {
-            const key=r.organization+'/'+r.project;
+            const key=r.boardOrg+'/'+r.project;
             if (!byProject.has(key)) byProject.set(key,[]);
             byProject.get(key)!.push(r);
         }
         const q=this.query.trim().toLowerCase();
         const listing=this.section==='Projects';
-        const boards=this.boards.filter(b=>orgMatches(b) && (!this.board || b.id===this.board.id)
+        const boards=this.boards.filter(b=>(!this.board || b.id===this.board.id)
             && ('#'+b.project+' '+b.title+' '+b.organization).toLowerCase().includes(listing?q:this.projectQuery.trim().toLowerCase()))
             .map(b=>({...b,items:byProject.get(b.organization+'/'+b.project) || []}))
-            .filter(b=>!this.repository || b.items.length);
+            .filter(b=>(!this.repository && !this.organization) || b.items.length);
         const unique=(items:any[])=>Array.from(new Map(items.map(r=>[r.node,r])).values());
         const inPeriod=(r:any)=>[...r.days,...r.factoryDays].some((d:number)=>this.inside(d));
         const issueMatches=(r:any)=>!this.issueState || r.state===this.issueState;
         const visible=boards.filter(b=>!this.projectState || b.state===this.projectState);
         const candidates=unique(visible.flatMap(b=>b.items));
-        const unassigned=!this.repository && !this.issueState && (listing || !q);
+        const unassigned=!this.organization && !this.repository && !this.issueState && (listing || !q);
         this.histogram(candidates.filter(issueMatches).flatMap(r=>Array.from(new Set<number>([...r.days,...r.factoryDays]))));
         const summary=(b:any,items:any[])=>{
             const active=items.filter(inPeriod);
             const open=active.filter(r=>r.state==='OPEN').length;
-            return {...b,count:active.length,open,closed:active.length-open,matching:active.filter(issueMatches).length,
+            return {...b,items,count:active.length,open,closed:active.length-open,matching:active.filter(issueMatches).length,
                 percent:active.length ? Math.round(100*(active.length-open)/active.length) : 0};
         };
         const summaries=boards.map(b=>summary(b,b.items))
@@ -243,25 +287,28 @@ import com.jwebmp.core.base.html.DivSimple;
             ];
             const grouped=new Map<string,any[]>();
             for(const b of current) {
-                const keys:string[]=this.groupBy==='repository'
-                    ? Array.from(new Set<string>(b.items.map((r:any)=>r.repository)))
-                    : [this.groupBy ? b.organization : 'All projects'];
-                if (!keys.length) keys.push('No repository');
+                const dimension=this.groupBy;
+                const keys:string[]=dimension && b.items.length
+                    ? Array.from(new Set<string>(b.items.map((r:any)=>r[dimension])))
+                    : [dimension ? 'No '+dimension : 'All projects'];
                 for(const key of keys) {
-                    const part=this.groupBy==='repository' && b.items.length
-                        ? {...summary(b,b.items.filter((r:any)=>r.repository===key)),repo:key} : b;
+                    const part=dimension && b.items.length
+                        ? {...summary(b,b.items.filter((r:any)=>r[dimension]===key)),
+                            ...(dimension==='repository'?{repo:key}:{org:key})} : b;
+                    part.owners=Array.from(new Set(part.items.map((r:any)=>r.organization))).join(', ');
+                    part.hasPrivate=part.items.some((r:any)=>r.visibility==='PRIVATE');
                     if ((this.activeOnly && !part.count) || (this.issueState && !(this.issueState==='OPEN'?part.open:part.closed))) continue;
-                    part.stats=this.statistics(this.observations(part.items.filter(issueMatches),[part],unassigned && !part.repo));
-                    part.key=part.id+'|'+(part.repo || '');
+                    part.stats=this.statistics(this.observations(part.items.filter(issueMatches),[part],unassigned && !part.repo && !part.org));
+                    part.key=part.id+'|'+(part.repo || part.org || '');
                     if (!grouped.has(key)) grouped.set(key,[]);
                     grouped.get(key)!.push(part);
                 }
             }
-            this.groups=Array.from(grouped,([key,items])=>({key,items})).sort((a,b)=>a.key.localeCompare(b.key));
+            this.groups=Array.from(grouped,([key,items])=>({key:this.groupBy==='repository'?this.repositoryLabel(key):key,items})).sort((a,b)=>a.key.localeCompare(b.key));
             this.focus=this.groups.flatMap(g=>g.items).find(b=>b.key===this.focus?.key);
             const scoped=this.focus ? this.focus.items.filter(issueMatches) : current.flatMap(b=>b.items).filter(issueMatches);
             this.preview=unique(scoped.filter(inPeriod)).sort((a,b)=>Date.parse(b.ts)-Date.parse(a.ts)).slice(0,5);
-            this.plot(scoped,this.observations(scoped,this.focus ? [this.focus] : current,unassigned && !this.focus?.repo));
+            this.plot(scoped,this.observations(scoped,this.focus ? [this.focus] : current,unassigned && !this.focus?.repo && !this.focus?.org));
             return current;
         }
         const results=distinct.filter(r=>[r.issue,r.title,r.orchestrator,r.status,r.project,r.state].join(' ').toLowerCase().includes(q));

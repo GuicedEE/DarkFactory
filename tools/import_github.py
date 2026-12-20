@@ -57,7 +57,7 @@ def fetch():
           items(first:25,after:$cursor){PAGE nodes{id type isArchived
           status:fieldValueByName(name:"Status"){...on ProjectV2ItemFieldSingleSelectValue{name}}
           content{...on Issue{id number url title body createdAt updatedAt closedAt state stateReason
-          repository{nameWithOwner} author{login} CONNECTIONS}}}}}}}"""
+          repository{nameWithOwner visibility} author{login} CONNECTIONS}}}}}}}"""
         query = query.replace("PAGE", PAGE).replace("CONNECTIONS"," ".join(map(connection,CONN)))
         items = list(pages(query, lambda data: data["node"]["items"], id=board["id"]))
         for item in items:
@@ -142,5 +142,38 @@ def load(projects):
                    env=dict(os.environ,PGCLIENTENCODING="UTF8"), input=sql.encode(), check=True)
 
 
+def refresh_visibility():
+    """Refresh just access metadata for previously imported items."""
+    db = ["psql", "-X", "-w", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1",
+          "-p", "5432", "-U", os.environ.get("PGUSER", "postgres"), "-d", "darkfactory_ide"]
+    ids = subprocess.check_output(db + ["-Atc", """
+        SELECT id FROM factory_github_project UNION ALL SELECT id FROM factory_github_issue
+        """]).decode().splitlines()
+    updates = []
+    for start in range(0, len(ids), 80):
+        result = graphql("""query($ids:[ID!]!){nodes(ids:$ids){
+          ...on ProjectV2{id public} ...on Issue{id repository{nameWithOwner visibility}}}}""",
+                         ids=ids[start:start+80])
+        updates.extend(node for node in result["nodes"] if node)
+    lines = [json.dumps(row).replace(chr(92), chr(92)*2) for row in updates]
+    sql = """BEGIN;
+CREATE TEMP TABLE access_metadata(data jsonb);
+COPY access_metadata FROM STDIN;
+""" + "\n".join(lines) + r"""
+\.
+UPDATE factory_github_project p SET data = p.data || jsonb_build_object('public',
+    coalesce((SELECT m.data->'public' FROM access_metadata m WHERE m.data->>'id'=p.id),'false'::jsonb));
+UPDATE factory_github_issue i SET data = jsonb_set(i.data,'{repository}',
+    coalesce((SELECT m.data->'repository' FROM access_metadata m WHERE m.data->>'id'=i.id),
+             (i.data->'repository') - 'visibility'));
+COMMIT;
+"""
+    subprocess.run(db, input=sql.encode(), check=True)
+
+
 if __name__ == "__main__":
-    load(fetch())
+    import sys
+    if sys.argv[1:] == ["--visibility-only"]:
+        refresh_visibility()
+    else:
+        load(fetch())

@@ -21,7 +21,7 @@ import java.util.*;
 public final class FactoryModule extends AbstractModule
         implements IGuiceModule<FactoryModule>, IGuiceDiscovery<FactoryModule> {
     @Override public Collection<Class<?>> classes() {
-        return List.of(RestClients.class,Events.class,MonitorApplication.class,MonitorBoot.class,MonitorPage.class);
+        return List.of(RestClients.class,Events.class,MonitorLogin.class,MonitorApplication.class,MonitorBoot.class,MonitorPage.class);
     }
 
     @Override protected void configure() {
