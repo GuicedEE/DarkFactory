@@ -14,7 +14,7 @@ import io.vertx.core.http.CookieSameSite;
 @Produces("text/plain")
 @PermitAll
 public final class MonitorLogin {
-    @Inject MonitorOwner provider;
+    @Inject MonitorUsers provider;
 
     @POST @Path("login") @Consumes("application/json")
     public Uni<Response> login(RoutingContext ctx) {
@@ -32,9 +32,10 @@ public final class MonitorLogin {
             .compose(user -> {
                 var session=provider.sessions.createSession(1800000);
                 session.put("monitor.username",username);
+                session.put("monitor.revision",user.principal().getString("revision"));
                 return provider.sessions.put(session).map(ignored -> {
                     ctx.response().addCookie(cookie(session.id()));
-                    return Response.ok("owner").build();
+                    return Response.ok(user.principal().getString("role")).build();
                 });
             }).recover(error -> {
                 return io.vertx.core.Future.succeededFuture(Response.status(401).entity("denied").build());

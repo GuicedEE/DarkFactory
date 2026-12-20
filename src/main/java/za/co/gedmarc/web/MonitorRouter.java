@@ -50,8 +50,8 @@ public final class MonitorRouter implements VertxRouterConfigurator<MonitorRoute
             && request.authority().host().matches("localhost|127[.]0[.]0[.]1");
     }
 
-    static boolean owner(RoutingContext ctx) {
-        return local(ctx) && ctx.session()!=null && MonitorOwner.USERNAME.equals(ctx.session().get("monitor.username"));
+    static MonitorUsers.Access access(RoutingContext ctx) {
+        return ctx.get("monitor.access",MonitorUsers.Access.GUEST);
     }
 
     @Override public Router builder(Router router) {
@@ -59,7 +59,8 @@ public final class MonitorRouter implements VertxRouterConfigurator<MonitorRoute
             router.get("/api/monitor/*").handler(ctx -> ctx.response().setStatusCode(403).end());
             return router;
         }
-        var sessions=SessionHandler.create(IGuiceContext.get(MonitorOwner.class).sessions)
+        var users=IGuiceContext.get(MonitorUsers.class);
+        var sessions=SessionHandler.create(users.sessions)
             .setSessionCookieName("factory.monitor").setSessionCookiePath("/api/monitor")
             .setCookieHttpOnlyFlag(true).setCookieSameSite(CookieSameSite.STRICT)
             .setNagHttps(false).setLazySession(true).setSessionTimeout(1800000);
@@ -68,7 +69,7 @@ public final class MonitorRouter implements VertxRouterConfigurator<MonitorRoute
             if (!local(ctx)) ctx.response().setStatusCode(403).end();
             else if (ctx.request().getCookie("factory.monitor")==null) ctx.next();
             else sessions.handle(ctx);
-        });
+        }).handler(users::resolve);
         boolean archive = Boolean.parseBoolean(Environment.getSystemPropertyOrEnvironment("FACTORY_GITHUB_HISTORY","false"));
         if (archive) GithubArchive.install(router);
         router.get("/api/monitor/history").handler(ctx -> {
@@ -78,12 +79,14 @@ public final class MonitorRouter implements VertxRouterConfigurator<MonitorRoute
                 return;
             }
             if (archive) response.putHeader("X-GitHub-History","enabled");
-            if (!owner(ctx)) {
-                response.putHeader("X-Monitor-Role","guest").putHeader("Content-Type","application/json")
+            var access=access(ctx);
+            response.putHeader("X-Monitor-Role",access.role());
+            if (!access.username().isEmpty()) response.putHeader("X-Monitor-User",access.username());
+            if (!access.owner()) {
+                response.putHeader("Content-Type","application/json")
                     .end("{\"events\":[],\"calls\":[]}");
                 return;
             }
-            response.putHeader("X-Monitor-Role","owner");
             snapshot(IGuiceContext.get(History.class))
                 .onSuccess(payload -> response.putHeader("Content-Type","application/json")
                     .end(payload))

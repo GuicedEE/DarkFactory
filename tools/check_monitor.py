@@ -153,7 +153,7 @@ def check_login(page):
     page.goto(URL, wait_until="domcontentloaded")
     page.get_by_role("button", name="Sign in").click()
     username = page.get_by_label("Username", exact=True)
-    password = page.get_by_label("Owner password")
+    password = page.get_by_label("Password")
     expect(username).to_have_value("")
     expect(password).to_have_attribute("type", "password")
     username.fill("gedmarc")
@@ -171,10 +171,15 @@ def check_owners(page):
     private = dict(issue(2, 1, "OPEN"), repository="OtherOrg/repo-2",
                    issue="OtherOrg/repo-2#2", visibility="PRIVATE")
     page.route(URL + "/api/monitor/**", fixture)
+    page.route(URL + "/api/monitor/history", lambda route: route.fulfill(
+        json={"events": [], "calls": []}, headers={"X-GitHub-History": "enabled",
+            "X-Monitor-Role": "member", "X-Monitor-User": "reader"}))
     page.route(URL + "/api/monitor/projects", lambda route: route.fulfill(
         json={"boards": [board(1, "OPEN")], "issues": [issue(1, 1, "OPEN"), private]}))
     page.goto(URL, wait_until="domcontentloaded")
     expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+    expect(page.locator(".eyebrow")).to_contain_text("reader")
+    expect(page.get_by_role("button", name="Calls")).to_have_count(0)
     expect(page.get_by_label("Organization", exact=True).locator("option")).to_have_text(
         ["All", "Example", "OtherOrg"])
     expect(page.get_by_label("Repository", exact=True)).to_contain_text("OtherOrg/repo-2 · Private")

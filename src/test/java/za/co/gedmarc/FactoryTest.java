@@ -60,12 +60,17 @@ class FactoryTest {
 
     @Test void ownerSession(Vertx vertx) throws Exception {
         Assumptions.assumeTrue(Main.launch!=null);
-        var file=directory.resolve("owner.pbkdf2");
-        System.setProperty("FACTORY_OWNER_FILE",file.toString());
+        var file=directory.resolve("users.json");
+        System.setProperty("FACTORY_USERS_FILE",file.toString());
         var password=UUID.randomUUID().toString();
         var spec=new javax.crypto.spec.PBEKeySpec(password.toCharArray(),new byte[16],600000,256);
         var digest=javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec);
-        Files.writeString(file,Base64.getEncoder().encodeToString(new byte[16])+":"+Base64.getEncoder().encodeToString(digest.getEncoded()));
+        var verifier=Base64.getEncoder().encodeToString(new byte[16])+":"+Base64.getEncoder().encodeToString(digest.getEncoded());
+        var users=new JsonObject()
+            .put("gedmarc",new JsonObject().put("passwordHash",verifier).put("organizations",new JsonArray().add("*")))
+            .put("reader",new JsonObject().put("passwordHash",verifier).put("organizations",new JsonArray().add("Example")));
+        var config=new JsonObject().put("users",users);
+        Files.writeString(file,config.encode());
         int port=Integer.parseInt(Environment.getSystemPropertyOrEnvironment("HTTP_PORT","8080"));
         var client=io.vertx.ext.web.client.WebClient.create(vertx);
         try {
@@ -94,9 +99,22 @@ class FactoryTest {
                 .send().toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
             assertEquals(200,logout.statusCode());
             assertEquals("guest",history.send().toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).getHeader("X-Monitor-Role"));
+            var member=client.postAbs(url+"login").putHeader("Sec-Fetch-Site","same-origin")
+                .sendJsonObject(new JsonObject().put("username","reader").put("password",password).put("role","owner"))
+                .toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
+            assertEquals("member",member.bodyAsString());
+            var limited=client.getAbs(url+"history").putHeader("Sec-Fetch-Site","same-origin")
+                .putHeader("Cookie",member.getHeader("set-cookie").split(";")[0]);
+            var restricted=limited.send().toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
+            assertEquals("member",restricted.getHeader("X-Monitor-Role"));
+            assertEquals("reader",restricted.getHeader("X-Monitor-User"));
+            assertTrue(restricted.bodyAsJsonObject().getJsonArray("calls").isEmpty());
+            users.getJsonObject("reader").put("organizations",new JsonArray());
+            Files.writeString(file,config.encode());
+            assertEquals("guest",limited.send().toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).getHeader("X-Monitor-Role"));
         } finally {
             client.close();
-            System.clearProperty("FACTORY_OWNER_FILE");
+            System.clearProperty("FACTORY_USERS_FILE");
         }
     }
 

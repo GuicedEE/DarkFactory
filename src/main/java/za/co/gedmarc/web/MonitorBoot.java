@@ -18,6 +18,8 @@ import com.jwebmp.core.base.html.DivSimple;
 @NgField(MonitorRange.FIELDS + MonitorInsights.FIELDS + """
     private cd = inject(ChangeDetectorRef);
     owner=false;
+    signedIn=false;
+    account='';
     signing=false;
     loginOpen=false;
     loginError='';
@@ -72,7 +74,7 @@ import com.jwebmp.core.base.html.DivSimple;
                 method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',
                 body:JSON.stringify(input ? {username,password:input.value} : {}),signal:AbortSignal.timeout(10000)
             });
-            if (!response.ok || await response.text()!==(input?'owner':'guest')) throw new Error();
+            if (!response.ok || !(input?['member','owner']:['guest']).includes(await response.text())) throw new Error();
             new BroadcastChannel('factory-access').postMessage('reload');
             location.reload();
         } catch {
@@ -100,9 +102,17 @@ import com.jwebmp.core.base.html.DivSimple;
                 return;
             }
             if (!response.ok) throw new Error();
-            const owner=response.headers.get('X-Monitor-Role')==='owner';
-            if (this.updated && owner!==this.owner) { location.reload(); return; }
-            if (!this.updated && owner) {
+            const role=response.headers.get('X-Monitor-Role');
+            const owner=role==='owner';
+            const account=response.headers.get('X-Monitor-User') || '';
+            const signedIn=owner || role==='member';
+            if (this.updated && (account!==this.account || owner!==this.owner || signedIn!==this.signedIn)) {
+                location.reload();
+                return;
+            }
+            this.account=account;
+            this.signedIn=signedIn;
+            if (!this.updated && signedIn) {
                 // Discard the rendered private snapshot when the session can have expired.
                 setTimeout(()=>location.reload(),1800000);
                 window.addEventListener('pageshow',e=>{ if (e.persisted) location.reload(); });
@@ -278,11 +288,12 @@ import com.jwebmp.core.base.html.DivSimple;
         const current=summaries.filter(b=>!this.projectState || b.state===this.projectState);
         const distinct=unique(current.flatMap(b=>b.items).filter(inPeriod));
         if (listing) {
-            const open=summaries.filter(b=>b.state==='OPEN').length;
+            const actual=summaries.filter(b=>b.id!=='other');
+            const open=actual.filter(b=>b.state==='OPEN').length;
             this.projectMetrics=[
-                {icon:'folder-open',label:'Projects',value:summaries.length,hint:current.length+' shown'},
+                {icon:'folder-open',label:'Projects',value:actual.length,hint:current.filter(b=>b.id!=='other').length+' shown'},
                 {icon:'wave-pulse',label:'Open projects',value:open,hint:'Current board state'},
-                {icon:'circle-check',label:'Closed projects',value:summaries.length-open,hint:'Current board state'},
+                {icon:'circle-check',label:'Closed projects',value:actual.length-open,hint:'Current board state'},
                 {icon:'code-branch',label:'Active issues',value:distinct.filter(issueMatches).length,hint:'Unique in selected dates'}
             ];
             const grouped=new Map<string,any[]>();

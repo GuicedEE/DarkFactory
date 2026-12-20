@@ -34,26 +34,26 @@ public class MonitorPage extends DivSimple<MonitorPage> {
         header.add(text("stamp","{{updated ? 'Updated ' + updated : 'Read-only monitor'}}"));
         header.add(new WaButton<>("Refresh").setPrefix(new WaIcon<>("arrows-rotate"))
             .addAttribute("(click)","refresh()").addAttribute("[disabled]","busy"));
-        header.add(new NgIf<>("!owner").add(new WaButton<>("Sign in").setPrefix(new WaIcon<>("user-lock"))
+        header.add(new NgIf<>("!signedIn").add(new WaButton<>("Sign in").setPrefix(new WaIcon<>("user-lock"))
             .addAttribute("(click)","loginOpen = !loginOpen; loginError = ''").addAttribute("[attr.aria-expanded]","loginOpen")));
-        header.add(new NgIf<>("owner").add(new WaButton<>("Sign out").setPrefix(new WaIcon<>("right-from-bracket"))
+        header.add(new NgIf<>("signedIn").add(new WaButton<>("Sign out").setPrefix(new WaIcon<>("right-from-bracket"))
             .addAttribute("(click)","authenticate()").addAttribute("[disabled]","signing")));
         add(header);
         var login=box("login").setTag("form").addAttribute("(submit)","$event.preventDefault(); authenticate(password,username.value)");
-        login.add(text("name","Owner sign-in"));
-        login.add(text("sub","Access all organizations, private repositories and factory logs."));
+        login.add(text("name","Sign in"));
+        login.add(text("sub","Use your monitor account to view authorized private repositories."));
         login.add(new Input<>().addAttribute("#username","").addAttribute("name","username").addAttribute("type","text")
             .addAttribute("placeholder","Username").addAttribute("aria-label","Username")
             .addAttribute("autocomplete","username").addAttribute("required","required"));
         login.add(new Input<>().addAttribute("#password","").addAttribute("name","password").addAttribute("type","password")
-            .addAttribute("placeholder","Owner password").addAttribute("aria-label","Owner password")
+            .addAttribute("placeholder","Password").addAttribute("aria-label","Password")
             .addAttribute("autocomplete","current-password").addAttribute("required","required"));
         login.add(new WaButton<>("Continue").addAttribute("type","submit").addAttribute("[disabled]","signing"));
         login.add(new NgIf<>("loginError").add(text("sub","{{loginError}}").addAttribute("role","alert")));
-        add(new NgIf<>("loginOpen && !owner").add(login));
-        add(new NgIf<>("owner && loginError").add(text("notice","{{loginError}}").addAttribute("role","alert")));
+        add(new NgIf<>("loginOpen && !signedIn").add(login));
+        add(new NgIf<>("signedIn && loginError").add(text("notice","{{loginError}}").addAttribute("role","alert")));
         var main = box("workspace").setTag("main");
-        main.add(text("eyebrow","OPERATIONS   /   {{owner ? 'OWNER · ALL ORGANIZATIONS' : 'GUEST · PUBLIC REPOSITORIES'}}"));
+        main.add(text("eyebrow","OPERATIONS   /   {{signedIn ? account + (owner ? ' · ALL ORGANIZATIONS' : ' · MEMBER') : 'GUEST · PUBLIC REPOSITORIES'}}"));
         main.add(text("heading","Factory overview").setTag("h1"));
         main.add(text("sub","{{archive ? 'GitHub archive · Current states · Activity in local time' : 'Latest 500 events and 500 calls across all projects · Local time'}}"));
         main.add(new NgIf<>("busy").add(box("notice").add(new WaSpinner<>()).add(text("label","Loading history…")).addAttribute("role","status")));
@@ -100,7 +100,7 @@ public class MonitorPage extends DivSimple<MonitorPage> {
         }
         var top=box("topline").add(nav);
         var heading=box("crumb").add(new WaButton<>("← Projects").addAttribute("(click)","back()"))
-            .add(text("name","#{{board.project}} · {{board.title}}")).add(status("board"));
+            .add(text("name","{{board.project ? '#' + board.project + ' · ' : ''}}{{board.title}}")).add(status("board"));
         top.add(new NgIf<>("board").add(heading));
         top.add(new NgIf<>("!board && section === 'Issues' && projectQuery").add(box("crumb")
             .add(new WaButton<>("← Projects").addAttribute("(click)","back()"))
@@ -174,7 +174,7 @@ public class MonitorPage extends DivSimple<MonitorPage> {
         var group = box("project-group");
         group.add(text("overline","{{group.key}} · {{group.items.length}}"));
         var tile=box("project-tile").setTag("button").addAttribute("(click)","chooseProject(b)").addAttribute("[attr.aria-pressed]","focus?.key === b.key");
-        tile.add(box("tile-top").add(text("sub","{{b.owners || b.organization}} / #{{b.project}}")).add(status("b")));
+        tile.add(box("tile-top").add(text("sub","{{b.owners || b.organization}}{{b.project ? ' / #' + b.project : ''}}")).add(status("b")));
         tile.add(new NgIf<>("b.hasPrivate || b.private").add(text("restricted","{{b.private ? 'Private project' : ''}} {{b.hasPrivate ? '· Private repositories' : ''}}")));
         tile.add(text("project-name","{{b.title}}"));
         tile.add(box("ratio").add(box("closed-fill").addAttribute("[style.width.%]","b.percent")));
@@ -247,7 +247,7 @@ public class MonitorPage extends DivSimple<MonitorPage> {
     private WaCard<?> detail() {
         var card = new WaCard<>().addClass("detail");
         card.add(box("caption").add(text("title","{{title(selected)}}").setTag("h2")).add(status("selected")));
-        card.add(text("sub","{{selected.organization}} / Project {{selected.project}} · {{selected.orchestrator}} · {{time(selected.ts)}}"));
+        card.add(text("sub","{{selected.organization}}{{selected.project ? ' / Project ' + selected.project : ''}} · {{selected.orchestrator}} · {{time(selected.ts)}}"));
         card.add(new NgIf<>("issueUrl(selected.issue)").add(text("link","View {{selected.issue}} on GitHub ↗")
             .setTag("a").addAttribute("[href]","issueUrl(selected.issue)").addAttribute("target","_blank").addAttribute("rel","noopener noreferrer")));
         card.add(new NgIf<>("selected.node").add(projectHistory()));

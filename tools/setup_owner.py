@@ -1,22 +1,62 @@
-"""Provision the local monitor owner without passing a password on the command line."""
+"""Manage monitor accounts. Passwords are entered only at hidden terminal prompts."""
+import argparse
 import base64
 import getpass
 import hashlib
+import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sys
+import tempfile
+
+
+def save(path, config):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as out:
+        json.dump(config, out, indent=2)
+        out.write("\n")
+    os.replace(out.name, path)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("username", nargs="?", default="gedmarc")
+    parser.add_argument("--organizations", nargs="*", help="Replace grants. Use '*' for full access.")
+    parser.add_argument("--password", action="store_true", help="Prompt to replace an existing password")
+    parser.add_argument("--init", action="store_true", help="Create an inactive gedmarc entry")
+    args = parser.parse_args()
+    path = Path(os.environ.get("FACTORY_USERS_FILE", Path.home() / ".darkfactory" / "users.json"))
+    if args.init:
+        if path.exists():
+            sys.exit("User file already exists.")
+        save(path, {"users": {"gedmarc": {"passwordHash": None, "organizations": ["*"]}}})
+        print("Created", path)
+        return
+    config = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"users": {}}
+    if not re.fullmatch("[a-zA-Z0-9_.-]{1,64}", args.username):
+        sys.exit("Invalid username.")
+    entry = config["users"].setdefault(args.username, {
+        "organizations": ["*"] if args.username == "gedmarc" else []})
+    if args.organizations is not None:
+        if any(not re.fullmatch(r"[a-zA-Z0-9-]+|\*", name) for name in args.organizations):
+            sys.exit("Use repository owners without the slash or repository name.")
+        entry["organizations"] = args.organizations
+    if args.password or not entry.get("passwordHash"):
+        if not sys.stdin.isatty():
+            sys.exit("Run this in an interactive terminal.")
+        password = getpass.getpass(f"New password for {args.username} (15–128 characters): ")
+        if not 15 <= len(password) <= 128 or password != getpass.getpass("Confirm password: "):
+            sys.exit("Password length or confirmation did not match.")
+        salt = secrets.token_bytes(16)
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 600000)
+        entry["passwordHash"] = ":".join(base64.b64encode(x).decode() for x in (salt, digest))
+    elif args.organizations is None:
+        sys.exit("Account exists. Use --password or --organizations to update it.")
+    save(path, config)
+    print("Updated", args.username, "in", path)
+
 
 if __name__ == "__main__":
-    if not sys.stdin.isatty():
-        sys.exit("Run this in an interactive terminal.")
-    path = Path(os.environ.get("FACTORY_OWNER_FILE", Path.home() / ".darkfactory" / "owner.pbkdf2"))
-    password = getpass.getpass("New owner password (15–128 characters): ")
-    if not 15 <= len(password) <= 128 or password != getpass.getpass("Confirm owner password: "):
-        sys.exit("Password length or confirmation did not match.")
-    salt = secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 600000)
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as out:
-        out.write(base64.b64encode(salt) + b":" + base64.b64encode(digest))
-    print("Owner login enabled. Sign in to the monitor as gedmarc.")
+    main()

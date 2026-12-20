@@ -9,12 +9,27 @@ import za.co.gedmarc.history.History;
 final class GithubArchive {
     // Both index and direct issue lookups must use exactly the same visibility boundary.
     private static final String SCOPE = """
-        WITH boards AS (
-            SELECT * FROM factory_github_project WHERE $1::boolean OR data->'public'='true'::jsonb
-        ), issues AS (
-            SELECT * FROM factory_github_issue i WHERE $1 OR (
-                i.data#>>'{repository,visibility}'='PUBLIC'
-                AND EXISTS (SELECT 1 FROM factory_github_item m JOIN boards b ON b.id=m.project_id WHERE m.issue_id=i.id))
+        WITH issues AS (
+            SELECT * FROM factory_github_issue i WHERE $1::boolean
+                OR i.data#>>'{repository,visibility}'='PUBLIC'
+                OR (i.data#>>'{repository,visibility}'='PRIVATE'
+                    AND i.data#>>'{repository,nameWithOwner}' ~ '^[^/]+/[^/]+$'
+                    AND lower(split_part(i.data#>>'{repository,nameWithOwner}','/',1))=ANY($2::text[]))
+        ), visible_boards AS (
+            SELECT * FROM factory_github_project WHERE $1 OR data->'public'='true'::jsonb
+        ), memberships AS (
+            SELECT m.id,m.project_id,m.issue_id,m.data FROM factory_github_item m JOIN visible_boards b ON b.id=m.project_id
+            JOIN issues i ON i.id=m.issue_id
+        ), items AS (
+            SELECT * FROM memberships
+            UNION ALL
+            SELECT 'other-'||i.id,'other',i.id,'{}'::jsonb FROM issues i
+            WHERE NOT EXISTS (SELECT 1 FROM memberships m WHERE m.issue_id=i.id)
+        ), boards AS (
+            SELECT * FROM visible_boards
+            UNION ALL
+            SELECT 'other','{"number":0,"url":"","title":"Other repositories","public":true,"closed":false}'::jsonb
+            WHERE EXISTS (SELECT 1 FROM items WHERE project_id='other')
         ), work AS (
             SELECT w.* FROM factory_github_work w JOIN issues i ON i.id=w.issue_id
             WHERE $1 OR w.data->>'kind' IN ('Comment','ClosedEvent','ReopenedEvent')
@@ -69,7 +84,7 @@ final class GithubArchive {
             'boards', (SELECT coalesce(json_agg(json_build_object(
                 'id',id,'project',(data->>'number')::int,'title',data->>'title',
                 'private',coalesce(data->>'public','false')<>'true','organization',split_part(data->>'url','/',5),
-                'state',CASE WHEN (data->>'closed')::boolean THEN 'CLOSED' ELSE 'OPEN' END
+                'state',CASE WHEN id='other' THEN 'UNASSIGNED' WHEN (data->>'closed')::boolean THEN 'CLOSED' ELSE 'OPEN' END
             ) ORDER BY (data->>'number')::int DESC),'[]') FROM boards),
             'issues',coalesce(json_agg(row ORDER BY ts DESC, id),'[]')
         )::text AS payload FROM (
@@ -87,7 +102,7 @@ final class GithubArchive {
                    i.data->>'updatedAt' AS ts, i.data->>'stateReason' AS reason,
                    (SELECT coalesce(json_agg(w.data->>'createdAt'),'[]')
                     FROM work w WHERE w.issue_id=i.id) AS activity
-            FROM factory_github_item m JOIN boards p ON p.id=m.project_id
+            FROM items m JOIN boards p ON p.id=m.project_id
                  JOIN issues i ON i.id=m.issue_id
         ) row
         """;
@@ -96,8 +111,15 @@ final class GithubArchive {
             'author',i.data#>>'{author,login}', 'work',coalesce((
                 SELECT json_agg(CASE WHEN $1 OR w.data->>'kind'='Comment' THEN w.data ELSE w.data-'closer' END ORDER BY w.data->>'createdAt' DESC,w.id)
                 FROM work w WHERE w.issue_id=i.id),'[]'))::text AS payload
-        FROM issues i WHERE i.id=$2
+        FROM issues i WHERE i.id=$3
         """;
+
+    static io.vertx.core.Future<io.vertx.sqlclient.RowSet<io.vertx.sqlclient.Row>> query(
+            io.vertx.sqlclient.SqlClient pool, MonitorUsers.Access access, String id) {
+        var params = Tuple.tuple().addBoolean(access.owner()).addArrayOfString(access.organizations().toArray(String[]::new));
+        return id == null ? pool.preparedQuery(INDEX).execute(params)
+            : pool.preparedQuery(WORK).execute(params.addString(id));
+    }
 
     static void install(Router router) {
         router.get("/api/monitor/projects").handler(ctx -> {
@@ -108,10 +130,7 @@ final class GithubArchive {
             }
             var pool = IGuiceContext.get(History.class).pool();
             String id = ctx.request().getParam("issue");
-            boolean owner = MonitorRouter.owner(ctx);
-            var query = id == null ? pool.preparedQuery(INDEX).execute(Tuple.of(owner))
-                : pool.preparedQuery(WORK).execute(Tuple.of(owner,id));
-            query.onSuccess(rows -> {
+            query(pool,MonitorRouter.access(ctx),id).onSuccess(rows -> {
                 if (rows.size()==0) response.setStatusCode(404).end();
                 else response.putHeader("Content-Type","application/json").end(rows.iterator().next().getString("payload"));
             }).onFailure(error -> response.setStatusCode(503).end());

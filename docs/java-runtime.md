@@ -178,11 +178,35 @@ Use `localhost` for local kit previews. The linked Font Awesome service returned
 
 Start the application without `--once` and open the configured HTTP port. The dashboard reads `GET /api/monitor/history` on load and on Refresh. This does not trigger a reconciliation. History access defaults to HTTP 403. For local use set `FACTORY_MONITOR_ENABLED=true` and bind to `127.0.0.1`. The API checks for a same-origin loopback browser request. Keep this installation off forwarding proxies and public hosts.
 
-#### Guest and owner access
+#### Monitor accounts
 
-Guests see only explicitly public repositories on explicitly public boards. Missing visibility, private boards, linked work that might reference other repositories, and factory logs are restricted to the owner. Organization names come from the first segment of the repository path. A board spanning organizations appears under each relevant owner when grouped.
+Guests see every archived public repository. A signed-in member also sees private repositories whose owner is in their `organizations` list. Matching uses the first component of `owner/repository`, ignoring case. A grant for a project board's organization never grants other owners' repositories. Issues without a visible project appear in **Other repositories** without disclosing private board metadata. Only full-access users can see private boards, cross-repository timeline links and runtime logs.
 
-Run `python tools/setup_owner.py` once in a terminal as the account running the monitor. Choose a password at the hidden prompts, then use **Sign in** in the header with the case-sensitive username `gedmarc` and your password. Existing password files remain valid. The single owner can access every organization and all factory views. No restart is needed. The tool creates a salted PBKDF2-SHA256 verifier in `~/.darkfactory/owner.pbkdf2` (override with `FACTORY_OWNER_FILE`). Keep it outside the web root and checkout with permissions limited to the service account. It will not overwrite an existing file. Guiced REST handles login and logout. The local session expires after 30 minutes of inactivity or on server restart.
+The service reads `~/.darkfactory/users.json` (override with `FACTORY_USERS_FILE`). Each key under `users` is a case-sensitive username. A null password hash disables login. An empty organization list grants public access only. The wildcard grants full access, including factory logs. Treat the file as sensitive and keep it outside the checkout and web root with service-account-only permissions.
+
+```json
+{
+  "users": {
+    "gedmarc": {"passwordHash": null, "organizations": ["*"]},
+    "reader": {"passwordHash": null, "organizations": ["GuicedEE", "JWebMP"]}
+  }
+}
+```
+
+Run these examples as the account running the monitor. The helper prompts privately for new passwords and stores a salted PBKDF2-SHA256 verifier. A previous standalone owner verifier is no longer used. Set the password once in the new file.
+
+```powershell
+# Set up gedmarc with full access
+python tools/setup_owner.py
+# Add a member, or update the grants of an existing member
+python tools/setup_owner.py reader --organizations GuicedEE JWebMP
+# Rotate an existing password
+python tools/setup_owner.py reader --password
+# Revoke all private repository grants
+python tools/setup_owner.py reader --organizations
+```
+
+Choose **Sign in** and enter the username and password. Guiced REST handles sign-in and sign-out. The server checks the account file on authenticated requests. Editing the account or removing it invalidates its previous session on the next request. Sessions expire after 30 minutes of inactivity or server restart.
 
 Repository and project visibility reflect the last import. Run `python tools/import_github.py --visibility-only` to refresh access metadata for archived records after GitHub visibility changes, then refresh the dashboard. The monitor does not check GitHub on each request.
 
