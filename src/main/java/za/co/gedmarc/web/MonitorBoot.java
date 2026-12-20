@@ -271,6 +271,7 @@ import com.jwebmp.core.base.html.DivSimple;
             && ('#'+b.project+' '+b.title+' '+b.organization).toLowerCase().includes(listing?q:this.projectQuery.trim().toLowerCase()))
             .map(b=>({...b,items:byProject.get(b.organization+'/'+b.project) || []}))
             .filter(b=>(!this.repository && !this.organization) || b.items.length);
+        const openFirst=(a:any,b:any)=>Number(b.state==='OPEN')-Number(a.state==='OPEN');
         const unique=(items:any[])=>Array.from(new Map(items.map(r=>[r.node,r])).values());
         const inPeriod=(r:any)=>[...r.days,...r.factoryDays].some((d:number)=>this.inside(d));
         const issueMatches=(r:any)=>!this.issueState || r.state===this.issueState;
@@ -299,6 +300,7 @@ import com.jwebmp.core.base.html.DivSimple;
                 {icon:'code-branch',label:'Active issues',value:distinct.filter(issueMatches).length,hint:'Unique in selected dates'}
             ];
             const grouped=new Map<string,any[]>();
+            current.sort(openFirst);
             for(const b of current) {
                 const dimension=this.groupBy;
                 const keys:string[]=dimension && b.items.length
@@ -320,7 +322,7 @@ import com.jwebmp.core.base.html.DivSimple;
             this.groups=Array.from(grouped,([key,items])=>({key:this.groupBy==='repository'?this.repositoryLabel(key):key,items})).sort((a,b)=>a.key.localeCompare(b.key));
             this.focus=this.groups.flatMap(g=>g.items).find(b=>b.key===this.focus?.key);
             const scoped=this.focus ? this.focus.items.filter(issueMatches) : current.flatMap(b=>b.items).filter(issueMatches);
-            this.preview=unique(scoped.filter(inPeriod)).sort((a,b)=>Date.parse(b.ts)-Date.parse(a.ts)).slice(0,5);
+            this.preview=unique(scoped.filter(inPeriod)).sort((a,b)=>openFirst(a,b)||Date.parse(b.ts)-Date.parse(a.ts)).slice(0,5);
             this.plot(scoped,this.observations(scoped,this.focus ? [this.focus] : current,unassigned && !this.focus?.repo && !this.focus?.org));
             return current;
         }
@@ -333,6 +335,7 @@ import com.jwebmp.core.base.html.DivSimple;
             {icon:'circle-check',label:'Closed issues',value:results.length-open,hint:'Current issue state'},
             {icon:'clock-rotate-left',label:'History',value:shown.reduce((n,r)=>n+r.entries,0),hint:'Comments and events'}
         ];
+        shown.sort(openFirst);
         if (this.issueGroup) {
             const key=(r:any)=>r[this.issueGroup] as string;
             shown.sort((a,b)=>key(a).localeCompare(key(b)));
