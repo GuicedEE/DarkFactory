@@ -36,13 +36,20 @@ public final class MonitorRouter implements VertxRouterConfigurator<MonitorRoute
 
     @Override public Integer sortOrder() { return 0; }
 
+    static boolean enabled() {
+        return Boolean.parseBoolean(Environment.getSystemPropertyOrEnvironment("FACTORY_MONITOR_ENABLED","false"));
+    }
+
     @Override public Router builder(Router router) {
+        boolean archive = Boolean.parseBoolean(Environment.getSystemPropertyOrEnvironment("FACTORY_GITHUB_HISTORY","false"));
+        if (archive) GithubArchive.install(router);
         router.get("/api/monitor/history").handler(ctx -> {
             var response = ctx.response().putHeader("Cache-Control","no-store");
-            if (!Boolean.parseBoolean(Environment.getSystemPropertyOrEnvironment("FACTORY_MONITOR_ENABLED","false"))) {
+            if (!enabled()) {
                 response.setStatusCode(403).end();
                 return;
             }
+            if (archive) response.putHeader("X-GitHub-History","enabled");
             snapshot(IGuiceContext.get(History.class))
                 .onSuccess(payload -> response.putHeader("Content-Type","application/json")
                     .end(payload))
