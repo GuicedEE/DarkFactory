@@ -100,6 +100,14 @@ class FactoryTest {
             var admin=settings.putHeader("Cookie",cookie).send().toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
             assertEquals(200,admin.statusCode());
             assertFalse(admin.bodyAsString().contains("passwordHash"));
+            var execution=client.postAbs(url+"admin/execution").putHeader("Sec-Fetch-Site","same-origin").putHeader("X-Factory-Admin","1");
+            var settingsBody=admin.bodyAsJsonObject();
+            var draft=new JsonObject().put("organization","Temp-"+UUID.randomUUID().toString().substring(0,8))
+                .put("project",82).put("revision",0).put("plan",settingsBody.getJsonObject("template"));
+            assertEquals(403,execution.sendJsonObject(draft).toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).statusCode());
+            execution.putHeader("Cookie",cookie);
+            assertEquals(200,execution.sendJsonObject(draft).toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).statusCode());
+            assertEquals(400,execution.sendJsonObject(draft).toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).statusCode());
             var change=new JsonObject().put("username","new-user").put("password",UUID.randomUUID().toString())
                 .put("create",true).put("organizations",new JsonArray().add("Example"));
             var edit=client.postAbs(url+"admin/users").putHeader("Sec-Fetch-Site","same-origin").putHeader("X-Factory-Admin","1");
@@ -165,6 +173,51 @@ class FactoryTest {
         assertEquals("https://github.com/orgs/Example/projects/17",project.getString("url"));
         assertTrue(calls.getLast().contains("--readme=Scope"));
         assertThrows(IllegalArgumentException.class,()->za.co.gedmarc.client.GithubRequests.submit(draft.put("target","../bad"),fake));
+    }
+
+    @Test void boardExecutionOverrides() {
+        Assumptions.assumeTrue(Main.launch!=null);
+        var factory=IGuiceContext.get(Factory.class);
+        var plans=factory.plans;
+        var timeout=java.time.Duration.ofSeconds(5);
+        String org="Scope-"+UUID.randomUUID().toString().substring(0,8);
+        var view=plans.settings(plans.load().await().atMost(timeout));
+        assertFalse(view.encode().contains("keyEnv"));
+        assertFalse(view.encode().contains("endpoint"));
+        var plan=view.getJsonObject("template").copy().put("mode","RUN").put("concurrency",2);
+        var request=new JsonObject().put("organization",org).put("project",23).put("revision",0).put("plan",plan);
+        assertThrows(IllegalArgumentException.class,()->plans.save(request).await().atMost(timeout));
+        var issue=new JsonObject().put("number","42").put("paths","src/Example.java");
+        var repo=new JsonObject().put("repository",org+"/Repo").put("workspace",directory.toString())
+            .put("timeout",90).put("command","mvn\nverify").put("issues",new JsonArray().add(issue));
+        plan.put("repositories",new JsonArray().add(repo));
+        var writer=plan.getJsonArray("agents").getJsonObject(2).put("effort","High").put("model","Sonnet55").put("harness","Codex");
+        assertThrows(IllegalArgumentException.class,()->plans.save(request).await().atMost(timeout));
+        writer.put("harness","Claude");
+        plan.getJsonArray("agents").getJsonObject(3).put("harness","REST").put("model","Sol62").put("effort","Medium");
+        plans.save(request).await().atMost(timeout);
+        assertThrows(IllegalArgumentException.class,()->plans.save(request).await().atMost(timeout));
+        assertTrue(factory.selected().await().atMost(timeout).stream().noneMatch(t->t.organization().equalsIgnoreCase(org)));
+        factory.select(org,23,true).await().atMost(timeout);
+        try {
+            var restarted=new Factory(Main.launch.config(),IGuiceContext.get(Api.class),IGuiceContext.get(History.class),IGuiceContext.get(Delivery.class));
+            var team=restarted.selected().await().atMost(timeout).stream().filter(t->t.organization().equals(org)).findFirst().orElseThrow();
+            assertEquals(Config.Mode.RUN,team.mode());
+            assertTrue(team.updateGitHub());
+            assertEquals(List.of("mvn","verify"),team.tests().get(org+"/Repo").command());
+            assertEquals(List.of("src/Example.java"),team.files().get(org+"/Repo#42"));
+            var agent=team.agents().get(2);
+            assertEquals(Models.Sonnet55,agent.model());
+            assertEquals(Harness.Claude,team.harnessFor(agent,Harness.Codex));
+            assertTrue(new HarnessRunner(Harness.Claude).command(agent,false).containsAll(List.of("claude-sonnet-5-5","high")));
+            assertNull(team.harnessFor(team.agents().get(3),Harness.Codex));
+            assertEquals(Models.Effort.Medium,team.agents().get(3).effort());
+            assertThrows(IllegalArgumentException.class,()->plans.save(request.copy().put("project",24)).await().atMost(timeout));
+            plans.save(request.put("revision",1).put("reset",true)).await().atMost(timeout);
+            assertTrue(factory.selected().await().atMost(timeout).stream().anyMatch(t->t.organization().equalsIgnoreCase(org) && t.mode()==Config.Mode.MONITOR));
+        } finally {
+            factory.select(org,23,false).await().atMost(timeout);
+        }
     }
 
     @Test void boardSelection() throws Exception {
@@ -473,7 +526,7 @@ class FactoryTest {
                         calls.incrementAndGet();
                         var payload = new JsonObject(body.toString());
                         assertEquals("gpt-6.3-astra", payload.getString("model"));
-                        assertEquals("light", payload.getString("reasoning_effort"));
+                        assertEquals("low", payload.getString("reasoning_effort"));
                         var messages = payload.getJsonArray("messages");
                         var task = new JsonObject(messages.getJsonObject(1).getString("content"));
                         JsonObject answer;

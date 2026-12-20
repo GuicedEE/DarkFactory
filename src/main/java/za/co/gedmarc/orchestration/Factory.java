@@ -18,6 +18,7 @@ import static za.co.gedmarc.history.History.State.*;
 
 public final class Factory {
     private final Config config;
+    public final BoardPlans plans;
     private final Api api;
     private final History history;
     private final Slots issues, agents;
@@ -26,6 +27,7 @@ public final class Factory {
     @com.google.inject.Inject public Factory(Config config, Api api, History history, Delivery delivery) {
         this.delivery = delivery;
         this.config = config;
+        plans=new BoardPlans(config,history);
         this.api = api;
         this.history = history;
         issues = new Slots(config.maxIssues());
@@ -66,33 +68,17 @@ public final class Factory {
 
     public Uni<Void> select(String org,int project,boolean enabled) {
         if (!org.matches("[A-Za-z0-9-]{1,39}") || project<1) throw new IllegalArgumentException();
-        return Uni.createFrom().completionStage(() -> history.pool().preparedQuery("""
+        var check=enabled ? plans.checkSelection(org,project) : Uni.createFrom().voidItem();
+        return check.chain(()->Uni.createFrom().completionStage(() -> history.pool().preparedQuery("""
             INSERT INTO factory_board_selection(organization,project,enabled) VALUES($1,$2,$3)
             ON CONFLICT(organization,project) DO UPDATE SET enabled=excluded.enabled
-            """).execute(io.vertx.sqlclient.Tuple.of(org.toLowerCase(Locale.ROOT),project,enabled)).toCompletionStage())
+            """).execute(io.vertx.sqlclient.Tuple.of(org.toLowerCase(Locale.ROOT),project,enabled)).toCompletionStage()))
             .invoke(ignored->{ if (enabled) paused.remove(key(org,project)); else paused.add(key(org,project)); })
             .replaceWithVoid();
     }
 
     public Uni<List<Orchestrator>> selected() {
-        return Uni.createFrom().completionStage(() -> history.pool().query(
-            "SELECT organization,project,enabled FROM factory_board_selection").execute().toCompletionStage())
-            .map(rows -> {
-                var result=new LinkedHashMap<String,Orchestrator>();
-                for (var t:config.orchestrators()) result.put(key(t.organization(),t.project()),t);
-                for (var row:rows) {
-                    var org=row.getString("organization");
-                    int number=row.getInteger("project");
-                    var id=key(org,number);
-                    if (!row.getBoolean("enabled")) result.remove(id);
-                    else if (!result.containsKey(id)) {
-                        var template=config.orchestrators().getFirst();
-                        result.put(id,new Orchestrator(id,org,number,Mode.MONITOR,template.harness(),
-                            template.label(),1,false,Map.of(),Map.of(),template.agents(),Map.of()));
-                    }
-                }
-                return List.copyOf(result.values());
-            });
+        return plans.selected();
     }
 
     public Uni<Void> reconcile() {

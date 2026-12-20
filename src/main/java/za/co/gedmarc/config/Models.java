@@ -33,7 +33,11 @@ public enum Models
 		{
 				Light,
 				Medium,
-				High
+				High;
+
+                public String wireValue() {
+                    return this==Light ? "low" : name().toLowerCase(java.util.Locale.ROOT);
+                }
 		}
 
 

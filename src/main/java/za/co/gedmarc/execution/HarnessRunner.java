@@ -23,12 +23,9 @@ public record HarnessRunner(Harness harness) {
 
     public List<String> command(Config.Agent agent, boolean windows) {
         String model = agent.model().modelName();
-        String effort = switch (agent.effort()) {
-            case Light -> "low";
-            case Medium -> "medium";
-            case High -> "high";
-        };
+        String effort = agent.effort().wireValue();
         return launch(windows,switch (harness) {
+            case REST -> throw new IllegalArgumentException("REST is not a CLI");
             case Codex -> List.of(harness.getExecutableCLI(),"exec","--json","--ephemeral","--sandbox","read-only",
                 "--model",model,"-c","model_reasoning_effort="+effort,"-");
             case Claude -> List.of(harness.getExecutableCLI(),"--print","--verbose","--output-format","stream-json","--tools=",

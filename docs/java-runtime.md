@@ -108,7 +108,7 @@ Monitor mode does not launch a harness or call a model. For direct REST calls th
 | ChatGPT | https://api.openai.com/v1/chat/completions | keyEnv names a bearer token variable |
 | Claude | https://api.anthropic.com/v1/messages | keyEnv names an API key variable |
 
-An explicit `endpoint` overrides the full URL. Use HTTPS outside loopback. The `effort` options are `Light`, `Medium` and `High`. Chat completions receive the lowercase value as `reasoning_effort`. Local endpoints must support JSON object output and non-streaming chat completions.
+An explicit `endpoint` overrides the full URL. Use HTTPS outside loopback. The `effort` options are `Light`, `Medium` and `High`. The factory maps them to `low`, `medium` and `high` for chat completions (`reasoning_effort`) and Claude Messages (`output_config.effort`). Local endpoints must support JSON object output and non-streaming chat completions.
 
 Advisors run together, one implementer uses their advice, and reviewers examine the resulting files concurrently. After every reviewer approves, the application writes the files and runs the test command. `maxIssues` and `maxAgents` apply across the process, with `concurrency` limiting issues per project. Each completion immediately releases capacity to queued work. PostgreSQL deduplicates claims by issue and GitHub updated_at across processes and restarts. A failed or interrupted claim remains recorded. Investigate the run before updating the issue to trigger a new revision.
 
@@ -188,7 +188,18 @@ Only the signed-in `gedmarc` account with the wildcard grant can open **Administ
 - **Project boards** selects or pauses boards. Selection persists in `factory_board_selection` across restarts. An unconfigured board uses monitor mode with the first configured team's label. It cannot dispatch edits. Configure a RUN team with scoped files, tests, workspaces and GitHub write access to enable delivery. Pausing prevents new jobs and lets active work finish. **Scan selected boards** requests one reconciliation using the same queue as console refresh. It may start real work for configured RUN boards.
 - **Requests** accepts a target, title and Markdown request. Review the destination before confirming creation on GitHub. An issue can be attached to a board. A project receives the request as its README. If the second operation fails, the result links to the created object and reports the incomplete step. New boards can be selected by owner and number before the next import. Creating an issue does not authorize delivery or populate the local archive.
 
-GitHub submissions require `FACTORY_GH_CLI=true` and an authenticated `gh` executable on the service account's PATH. Leave this off on installations that should not publish requests. When enabled, the CLI account also handles paginated GitHub reads if the configured token is absent. Existing execution writes continue to use the configured GitHub token. The review button does not send data to GitHub until the administrator confirms.
+GitHub submissions require `FACTORY_GH_CLI=true` and an authenticated `gh` executable on the service account's PATH. Leave this off on installations that should not publish requests. When enabled, the CLI account also handles paginated GitHub reads if the configured token is absent. Execution uses the configured GitHub token by default. To allow the CLI account to perform execution writes when that token is absent, explicitly enable both `FACTORY_GH_CLI=true` and `FACTORY_GH_EXECUTION_CLI=true` on the service. The review button does not send data to GitHub until the administrator confirms.
+
+#### Configuring a board
+
+Sign in as `gedmarc` and open **Administration → Project boards → Configure**. The administrator can specify executable commands, so restrict this account to the trusted operator of the factory host.
+
+1. Choose **Monitor only** or **Run scoped issues**, a required issue label, concurrency and a default runner. Global limits still apply. In **Agents**, choose one implementer, at least one reviewer and any advisors. Set each agent's instructions, model, effort and optional runner override. REST overrides an inherited CLI runner. Switching providers may require a different runner.
+2. In **Workspaces**, add repositories owned by the board organization. Supply an existing checkout on the factory host. Enter the test executable and each argument on separate lines, then a timeout in seconds. Assign each issue number its own list of relative files, one per line. RUN requires a scoped issue and tests. Avoid overlapping paths across issues and boards.
+3. Check **Review** before saving. PostgreSQL stores a versioned override for this board. If another session saves first, reload administration before editing again. **Restore defaults** removes the override. Both actions preserve the selection. A newly configured board outside the startup configuration stays paused until selected.
+4. Select the board when ready. Changes apply at the next scan, including scheduled scans. Saving starts no work and running jobs keep their original settings. Scanning a selected RUN board can update GitHub, send scoped files to agents, run tests and push approved changes.
+
+Provider endpoints and credentials stay on the server. An agent with the same name and provider as its startup template inherits its endpoint and key configuration. Custom prices also require a matching model. New REST agents use provider defaults and the service environment variables `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` for hosted providers. Verify service-side runner authentication, GitHub access and checkout availability before selecting RUN.
 
 #### Monitor accounts
 

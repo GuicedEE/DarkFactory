@@ -53,11 +53,15 @@ final class MonitorConsole {
                 body:payload?JSON.stringify(payload):undefined
             });
             if(response.status===403){location.reload(); throw new Error();}
-            if(!response.ok) throw new Error();
+            if(!response.ok) {
+                const message=await response.json().catch(()=>({}));
+                throw new Error(message.error || 'Unable to save. Check the board settings and retry.');
+            }
             return response.json();
         }
 
         applySettings(data:any) {
+            this.catalog=data;
             this.users=data.users;
             this.github=data.github;
             const teams=new Map<string,any>();
@@ -73,6 +77,7 @@ final class MonitorConsole {
 
         async manage(tab:string) {
             if (this.saving) return;
+            this.editing=null;
             this.panel=tab;
             this.problem=this.notice='';
             if(!tab) return;
@@ -251,7 +256,7 @@ final class MonitorConsole {
             </section>
           </div>
         }
-        @if(panel==='Project boards'){
+        @if(panel==='Project boards' && !editing){
           <section class="admin-box">
             <div class="admin-line"><h2>Board selection</h2>
               <button class="action-btn" [disabled]="saving" (click)="scanNow()">Scan selected boards</button>
@@ -267,6 +272,7 @@ final class MonitorConsole {
                 <div><strong>{{b.title}}</strong><small>{{b.organization}} / #{{b.project}}</small></div>
                 <span class="mode-tag">{{b.mode}}</span>
                 <span [class.on]="b.enabled">{{b.enabled?'Selected':'Paused'}}</span>
+                <button [disabled]="saving" [attr.aria-label]="'Configure '+b.title" (click)="configureBoard(b)">Configure</button>
                 <button [disabled]="saving" [attr.aria-label]="(b.enabled?'Pause ':'Select ')+b.title" (click)="toggleBoard(b)">{{b.enabled?'Pause':'Select'}}</button>
               </div>
             }

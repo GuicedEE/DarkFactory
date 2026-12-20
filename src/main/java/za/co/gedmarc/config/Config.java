@@ -103,8 +103,8 @@ public record Config(String databaseEnv, String githubTokenEnv, Harness harness,
         public String projectPath() { return "/orgs/" + organization + "/projectsV2/" + project; }
 
         public Harness harnessFor(Agent agent, Harness factoryDefault) {
-            if (agent.harness() != null) return agent.harness();
-            return harness != null ? harness : factoryDefault;
+            var selected = agent.harness()!=null ? agent.harness() : harness!=null ? harness : factoryDefault;
+            return selected==Harness.REST ? null : selected;
         }
     }
     public Config {

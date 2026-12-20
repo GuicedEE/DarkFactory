@@ -40,6 +40,16 @@ public final class GithubRequests {
         } finally { if (process.isAlive()) process.destroyForcibly(); }
     }
 
+    public static boolean executionEnabled() {
+        return enabled() && Boolean.parseBoolean(Environment.getSystemPropertyOrEnvironment("FACTORY_GH_EXECUTION_CLI","false"));
+    }
+
+    static String exchange(String path,String method,JsonObject body) throws Exception {
+        var args=new java.util.ArrayList<>(List.of("api",path,"--method",method,"-H","X-GitHub-Api-Version: 2026-03-10"));
+        if (body!=null) args.addAll(List.of("--input","-"));
+        return cli(body,args.toArray(String[]::new));
+    }
+
     static String pages(String path) throws Exception {
         var result=new JsonArray();
         for (var page:new JsonArray(cli(null,"api","--paginate","--slurp","-H","X-GitHub-Api-Version: 2026-03-10",path)))

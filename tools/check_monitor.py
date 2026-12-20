@@ -158,6 +158,12 @@ def check_admin(page):
         "tasks": [{"id": "a", "board": "Example #1", "title": "Example task", "issue": "Example/repo#1"}],
         "workers": [{"run": "a", "agent": "Builder", "role": "IMPLEMENTER", "model": "Example"}]}))
     settings = dict(github=True, teams=[], users=[dict(username="gedmarc", organizations=["*"], enabled=True)])
+    settings.update(defaultRunner="Codex", maxIssues=2, maxAgents=4, gitAuth="Test",
+        models=[dict(id="Astra63", name="Astra", provider="ChatGPT", runners=["REST", "Codex"]),
+                dict(id="Sonnet55", name="Sonnet", provider="Claude", runners=["REST", "Freehand", "Claude"])],
+        template=dict(mode="MONITOR", label="dark-factory", concurrency=1, harness="", repositories=[],
+            agents=[dict(name=role, role=role, model="Astra63", effort="Light", harness="", instructions="Test")
+                    for role in ["IMPLEMENTER", "REVIEWER"]]))
     requests = []
 
     def control(route):
@@ -170,6 +176,15 @@ def check_admin(page):
                 settings["users"].append(dict(username=data["username"], organizations=data["organizations"], enabled=True))
             elif action == "boards":
                 settings["teams"] = [dict(data, mode="MONITOR")]
+            elif action == "execution":
+                plan = data["plan"]
+                agent = plan["agents"][0]
+                assert data["revision"] == 0 and plan["mode"] == "RUN"
+                assert (agent["model"], agent["effort"], agent["harness"]) == ("Sonnet55", "High", "Claude")
+                assert plan["repositories"][0]["issues"] == [dict(number="4", paths="src/Example.java")]
+                settings["teams"][0].update(plan=plan, mode="RUN", revision=1)
+            elif action == "run":
+                raise AssertionError("Saving must never launch work")
             elif action == "requests":
                 requests.append(data)
                 route.fulfill(json={"url": "https://github.com/Example/repo/issues/4"})
@@ -194,6 +209,32 @@ def check_admin(page):
     click("Project boards")
     click("Select Board 1")
     expect(page.get_by_role("button", name="Pause Board 1")).to_be_visible()
+    click("Configure Board 1")
+    page.set_viewport_size({"width": 375, "height": 800})
+    page.locator(".exec-options select").first.select_option("RUN")
+    selects = page.locator(".agent-card").first.locator(".model-line select")
+    selects.nth(0).select_option("Sonnet55")
+    selects.nth(1).select_option("High")
+    expect(selects.nth(2)).to_have_value("Claude")
+    assert page.evaluate("document.body.scrollWidth") == 375
+    click("Next · Workspaces")
+    click("Add repository")
+    page.locator(".repo-card input").first.fill("Example/repo-1")
+    page.locator(".repo-card input").nth(1).fill("/checkout")
+    page.locator(".repo-card textarea").fill("mvn\nverify")
+    click("Add issue")
+    page.locator(".scope-line input").fill("4")
+    page.locator(".scope-line textarea").fill("src/Example.java")
+    assert page.evaluate("document.body.scrollWidth") == 375
+    click("Review settings")
+    expect(page.locator(".exec-review")).to_contain_text("High · Claude")
+    assert page.evaluate("document.body.scrollWidth") == 375
+    click("Save configuration")
+    expect(page.locator(".feedback")).to_contain_text("Saved Example #1")
+    click("Configure Board 1")
+    expect(selects.nth(1)).to_have_value("High")
+    click("Back to boards")
+    page.set_viewport_size({"width": 1280, "height": 800})
     click("Requests")
     page.get_by_label("Repository", exact=True).fill("Example/repo")
     page.get_by_label("Title", exact=True).fill("Example request")

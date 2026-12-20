@@ -58,7 +58,7 @@ public class MonitorPage extends DivSimple<MonitorPage> {
         main.add(text("eyebrow","OPERATIONS   /   {{signedIn ? account + (owner ? ' · ALL ORGANIZATIONS' : ' · MEMBER') : 'GUEST · PUBLIC REPOSITORIES'}}"));
         main.add(text("heading","{{panel ? 'Administration' : 'Factory overview'}}").setTag("h1"));
         main.add(text("live-panel",MonitorConsole.LIVE));
-        main.add(new NgIf<>("administrator && panel").add(text("administration",MonitorConsole.ADMIN)));
+        main.add(new NgIf<>("administrator && panel").add(text("administration",MonitorConsole.ADMIN + MonitorExecution.TEMPLATE)));
         main.add(new NgIf<>("!panel").add(text("sub","{{archive ? 'GitHub archive · Current states · Activity in local time' : 'Latest 500 events and 500 calls across all projects · Local time'}}")));
         main.add(new NgIf<>("busy").add(box("notice").add(new WaSpinner<>()).add(text("label","Loading history…")).addAttribute("role","status")));
         main.add(new NgIf<>("error").add(text("notice","{{error}} {{updated ? 'Showing the previous snapshot.' : ''}}").addAttribute("role","alert")));

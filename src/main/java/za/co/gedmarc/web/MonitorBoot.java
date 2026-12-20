@@ -15,7 +15,7 @@ import com.jwebmp.core.base.html.DivSimple;
 @com.jwebmp.core.base.angular.client.annotations.references.NgImportModule("FormsModule")
 @NgImportReference(value="DomSanitizer", reference="@angular/platform-browser")
 @NgImportReference(value="SecurityContext", reference="@angular/core")
-@NgField(MonitorConsole.FIELDS + MonitorRange.FIELDS + MonitorInsights.FIELDS + """
+@NgField(MonitorExecution.FIELDS + MonitorConsole.FIELDS + MonitorRange.FIELDS + MonitorInsights.FIELDS + """
     private cd = inject(ChangeDetectorRef);
     owner=false;
     signedIn=false;
@@ -65,7 +65,7 @@ import com.jwebmp.core.base.html.DivSimple;
     """)
 @NgOnInit("new BroadcastChannel('factory-access').onmessage=()=>location.reload(); this.refresh(); this.activity(); this.pulseTimer=setInterval(()=>this.activity(),10000);")
 @com.jwebmp.core.base.angular.client.annotations.functions.NgOnDestroy("clearInterval(this.pulseTimer);")
-@NgMethod(MonitorConsole.METHODS + MonitorRange.METHODS + MonitorInsights.METHODS + """
+@NgMethod(MonitorExecution.METHODS + MonitorConsole.METHODS + MonitorRange.METHODS + MonitorInsights.METHODS + """
     async authenticate(input?:HTMLInputElement,username='') {
         if (this.signing) return;
         this.signing=true;

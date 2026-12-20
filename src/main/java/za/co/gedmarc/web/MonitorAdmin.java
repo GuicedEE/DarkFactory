@@ -76,6 +76,15 @@ public final class MonitorAdmin {
             answer(ctx,Future.fromCompletionStage(factory.select(b.getString("organization"),b.getInteger("project"),
                 b.getBoolean("enabled")).subscribeAsCompletionStage()).compose(v->settings()));
         });
+        router.post("/api/monitor/admin/execution").handler(ctx -> {
+            var body=ctx.body().asJsonObject();
+            var saved=Future.fromCompletionStage(factory.plans.save(body).subscribeAsCompletionStage());
+            answer(ctx,saved.compose(ignored->settings()).recover(error -> {
+                String message=error instanceof IllegalArgumentException ? error.getMessage() : "Check all required board settings.";
+                ctx.response().setStatusCode(400);
+                return Future.succeededFuture(new JsonObject().put("error",message));
+            }));
+        });
         router.post("/api/monitor/admin/run").handler(ctx -> {
             events.onRefresh("dashboard");
             answer(ctx,Future.succeededFuture(new JsonObject().put("accepted",true)));
@@ -102,14 +111,9 @@ public final class MonitorAdmin {
     }
 
     private Future<JsonObject> settings() {
-        return users.accounts(null).compose(list->Future.fromCompletionStage(factory.selected().subscribeAsCompletionStage())
-            .map(selected -> {
-                var teams=new JsonArray();
-                var all=new java.util.LinkedHashSet<>(config.orchestrators());
-                all.addAll(selected);
-                for (var t:all) teams.add(new JsonObject().put("organization",t.organization()).put("project",t.project())
-                    .put("title",t.name()).put("mode",t.mode().name()).put("enabled",selected.contains(t)));
-                return new JsonObject().put("users",list).put("teams",teams).put("github",GithubRequests.enabled());
-            }));
+        return users.accounts(null).compose(list->Future.fromCompletionStage(factory.plans.load().subscribeAsCompletionStage())
+            .map(boards -> factory.plans.settings(boards).put("users",list).put("github",GithubRequests.enabled())
+                .put("gitAuth",!com.guicedee.client.Environment.getSystemPropertyOrEnvironment(config.githubTokenEnv(),"").isBlank()
+                    ? "Configured GitHub token" : GithubRequests.executionEnabled() ? "GitHub CLI" : "GitHub write access not configured")));
     }
 }

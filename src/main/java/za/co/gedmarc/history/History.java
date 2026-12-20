@@ -25,6 +25,8 @@ public record History(@com.google.inject.name.Named("factory-history") SqlClient
             CREATE TABLE IF NOT EXISTS factory_board_selection (
                 organization text NOT NULL, project integer NOT NULL, enabled boolean NOT NULL,
                 PRIMARY KEY(organization,project));
+            ALTER TABLE factory_board_selection ADD COLUMN IF NOT EXISTS execution jsonb;
+            ALTER TABLE factory_board_selection ADD COLUMN IF NOT EXISTS revision integer NOT NULL DEFAULT 0;
             CREATE TABLE IF NOT EXISTS factory_history (
                 event_id uuid primary key default gen_random_uuid(),
                 recorded_at timestamptz not null default clock_timestamp(),

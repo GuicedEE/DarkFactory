@@ -34,7 +34,20 @@ public final class Api {
 
     private Uni<Reply> github(History.Run run, String issue, String url, JsonObject body, HttpMethod method) {
         var input = new JsonObject().put("method",method.name()).put("url",url).put("body",body).put("issue",issue);
-        return Call.trace(history,run,Call.Kind.GITHUB,null,null,input,call -> request(call,url,token,body,method));
+        return Call.trace(history,run,Call.Kind.GITHUB,null,null,input,call -> {
+            if ((token==null || token.isBlank()) && url.startsWith("https://api.github.com/") && GithubRequests.enabled()) {
+                String path=url.substring("https://api.github.com/".length());
+                boolean pages=method==HttpMethod.GET && path.contains("per_page=");
+                if (pages || GithubRequests.executionEnabled()) {
+                    return za.co.gedmarc.execution.Commands.io(() -> {
+                        String payload=pages ? GithubRequests.pages(path) : GithubRequests.exchange(path,method.name(),body);
+                        call.capture(payload,null,200);
+                        return new Reply(payload,null,200);
+                    });
+                }
+            }
+            return request(call,url,token,body,method);
+        });
     }
 
     private Uni<Reply> request(Call call, String url, String bearer, JsonObject body, HttpMethod method) {
@@ -48,16 +61,6 @@ public final class Api {
             headers.put("anthropic-version","2023-06-01");
             headers.put("x-api-key",bearer);
         } else if (bearer != null) headers.put("Authorization","Bearer "+bearer);
-        if (method==HttpMethod.GET && url.startsWith("https://api.github.com/") && url.contains("per_page=")
-                && (token==null || token.isBlank()) && GithubRequests.enabled()) {
-            return Uni.createFrom().item(() -> {
-                try {
-                    String payload=GithubRequests.pages(url.substring("https://api.github.com/".length()));
-                    call.capture(payload,null,200);
-                    return new Reply(payload,null,200);
-                } catch (Exception error) { throw new IllegalStateException("Board read failed",error); }
-            }).runSubscriptionOn(java.util.concurrent.ForkJoinPool.commonPool());
-        }
         return client.send(url,method,body,headers).onFailure().invoke(failure -> {
             if (failure instanceof com.guicedee.rest.client.RestClientException error) {
                 call.capture(withoutKey(error.getResponseBody(),bearer),null,error.isTransportError() ? null : error.getStatusCode());
@@ -200,6 +203,7 @@ public final class Api {
         var user = new JsonObject().put("role","user").put("content",context.encode());
         var payload = new JsonObject().put("model",agent.model().modelName());
         if (agent.provider()==Models.Providers.Claude) {
+            payload.put("output_config",new JsonObject().put("effort",agent.effort().wireValue()));
             payload.put("system",system).put("max_tokens",8192).put("messages",new JsonArray().add(user));
             return restModel(run,agent,payload,message -> {
                 var reply = new JsonObject(message.body);
@@ -207,7 +211,7 @@ public final class Api {
                 return new JsonObject(reply.getJsonArray("content").getJsonObject(0).getString("text"));
             });
         }
-        payload.put("reasoning_effort",agent.effort().name().toLowerCase(Locale.ROOT));
+        payload.put("reasoning_effort",agent.effort().wireValue());
         payload.put("messages",new JsonArray().add(new JsonObject().put("role","system").put("content",system)).add(user))
             .put("response_format",new JsonObject().put("type","json_object"));
         return restModel(run,agent,payload,message -> {
