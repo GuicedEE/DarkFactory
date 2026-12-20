@@ -161,7 +161,7 @@ def check_admin(page):
     settings.update(defaultRunner="Codex", maxIssues=2, maxAgents=4, gitAuth="Test",
         models=[dict(id="Astra63", name="Astra", provider="ChatGPT", runners=["REST", "Codex"]),
                 dict(id="Sonnet55", name="Sonnet", provider="Claude", runners=["REST", "Freehand", "Claude"])],
-        template=dict(mode="MONITOR", label="dark-factory", concurrency=1, harness="", repositories=[],
+        template=dict(mode="MONITOR", label="dark-factory", concurrency=1, pollMinutes=5, harness="", repositories=[],
             agents=[dict(name=role, role=role, model="Astra63", effort="Light", harness="", instructions="Test")
                     for role in ["IMPLEMENTER", "REVIEWER"]]))
     controls = []
@@ -181,10 +181,12 @@ def check_admin(page):
                 assert data["organization"] == "Example" and data["project"] == 1
                 controls.append(data["action"])
                 settings["teams"][0]["enabled"] = data["action"] == "start"
+                settings["teams"][0]["polling"] = data["action"] == "start"
             elif action == "execution":
                 plan = data["plan"]
                 agent = plan["agents"][0]
                 assert data["revision"] == 0 and plan["mode"] == "RUN"
+                assert plan["pollMinutes"] == 12
                 assert (agent["model"], agent["effort"], agent["harness"]) == ("Sonnet55", "High", "Claude")
                 assert plan["repositories"][0]["issues"] == [dict(number="4", paths="src/Example.java")]
                 settings["teams"][0].update(plan=plan, mode="RUN", revision=1)
@@ -216,11 +218,16 @@ def check_admin(page):
     click("Stop Board 1")
     click("Start Board 1")
     expect(page.get_by_role("button", name="Stop Board 1")).to_be_visible()
+    expect(page.get_by_role("button", name="Start Board 1")).to_be_disabled()
+    expect(page.locator(".board-row").first).to_contain_text("Polling")
     expect(page.get_by_role("button", name="Start Board 2")).to_be_disabled()
     assert controls == ["stop", "start"]
     click("Configure Board 1")
     page.set_viewport_size({"width": 375, "height": 800})
     page.locator(".exec-options select").first.select_option("RUN")
+    interval = page.get_by_label("Poll interval (minutes)")
+    expect(interval).to_have_value("5")
+    interval.fill("12")
     selects = page.locator(".agent-card").first.locator(".model-line select")
     selects.nth(0).select_option("Sonnet55")
     selects.nth(1).select_option("High")
@@ -241,8 +248,12 @@ def check_admin(page):
     click("Save configuration")
     expect(page.locator(".feedback")).to_contain_text("Saved Example #1")
     click("Configure Board 1")
+    expect(interval).to_have_value("12")
     expect(selects.nth(1)).to_have_value("High")
     click("Back to boards")
+    expect(page.locator(".board-row").first).to_contain_text("12 min")
+    click("Stop Board 1")
+    expect(page.get_by_role("button", name="Start Board 1")).to_be_enabled()
     page.set_viewport_size({"width": 1280, "height": 800})
     click("Requests")
     page.get_by_label("Repository", exact=True).fill("Example/repo")
@@ -294,7 +305,9 @@ def check_owners(page):
         json={"boards": [board(1, "OPEN")], "issues": [issue(1, 1, "OPEN"), private]}))
     page.goto(URL, wait_until="domcontentloaded")
     expect(page.get_by_role("button", name="Sign out")).to_be_visible()
-    expect(page.locator(".eyebrow")).to_contain_text("reader")
+    expect(page.get_by_role("button", name="Administration")).to_have_count(0)
+    if page.locator(".eyebrow").count():
+        expect(page.locator(".eyebrow")).to_contain_text("reader")
     expect(page.get_by_role("button", name="Calls")).to_have_count(0)
     expect(page.get_by_label("Organization", exact=True).locator("option")).to_have_text(
         ["All", "Example", "OtherOrg"])

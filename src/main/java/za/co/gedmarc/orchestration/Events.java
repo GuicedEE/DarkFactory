@@ -10,6 +10,8 @@ import java.io.InputStreamReader;
 import java.util.concurrent.TimeUnit;
 import java.util.Set;
 import java.util.HashSet;
+import java.util.Map;
+import java.util.HashMap;
 import com.google.inject.name.Named;
 import com.guicedee.vertx.*;
 import org.apache.logging.log4j.LogManager;
@@ -25,6 +27,61 @@ public final class Events {
     private UniEmitter<? super Void> lifecycle;
     private boolean active, pending, closing;
     private final Set<String> queued = new HashSet<>();
+    private final Map<String,Integer> intervals = new HashMap<>();
+    private final Map<String,Long> timers = new HashMap<>();
+    private final Map<String,Long> due = new HashMap<>();
+    private Set<String> batch = Set.of();
+
+    public Uni<Void> restorePolling() {
+        return factory.plans.load().invoke(boards -> {
+            for (var board:boards) if (board.enabled() && board.polling())
+                interval(board.team().organization(),board.team().project(),board.minutes(),true);
+        }).replaceWithVoid();
+    }
+
+    public Uni<Void> control(String org,int project,boolean start) {
+        return factory.selection(org,project,start,start).invoke(minutes -> {
+            synchronized (this) {
+                if (start) {
+                    interval(org,project,minutes,true);
+                    startBoard(org,project);
+                } else stopBoard(org,project);
+            }
+        }).replaceWithVoid();
+    }
+
+    public void updateInterval(String org,int project,int minutes) {
+        interval(org,project,minutes,false);
+    }
+
+    private synchronized void interval(String org,int project,int minutes,boolean register) {
+        String key=Factory.key(org,project);
+        if (closing || (!register && !intervals.containsKey(key))) return;
+        if (Integer.valueOf(minutes).equals(intervals.put(key,minutes))) return;
+        cancel(key);
+        if (!queued.contains(key) && !(active && (batch.isEmpty() || batch.contains(key)))) schedule(key);
+    }
+
+    private void cancel(String key) {
+        Long timer=timers.remove(key);
+        if (timer!=null) vertx.cancelTimer(timer);
+        due.remove(key);
+    }
+
+    private void schedule(String key) {
+        long delay=TimeUnit.MINUTES.toMillis(intervals.get(key));
+        due.put(key,System.currentTimeMillis()+delay);
+        timers.put(key,vertx.setTimer(delay,id -> poll(key,id)));
+    }
+
+    private synchronized void poll(String key,long id) {
+        if (closing || !timers.remove(key,id)) return;
+        due.remove(key);
+        queued.add(key);
+        drain();
+    }
+
+    public synchronized Map<String,Long> nextPolls() { return Map.copyOf(due); }
 
     public synchronized void startBoard(String organization,int project) {
         if (closing) throw new IllegalStateException("Factory is stopping");
@@ -33,7 +90,10 @@ public final class Events {
     }
 
     public synchronized void stopBoard(String organization,int project) {
-        queued.remove(Factory.key(organization,project));
+        String key=Factory.key(organization,project);
+        queued.remove(key);
+        intervals.remove(key);
+        cancel(key);
     }
 
     public synchronized Set<String> queuedBoards() { return Set.copyOf(queued); }
@@ -84,6 +144,8 @@ public final class Events {
     private void drain() {
         if (closing || active || (!pending && queued.isEmpty())) return;
         Set<String> targets=pending ? Set.of() : Set.copyOf(queued);
+        batch=targets;
+        for (String key:intervals.keySet()) if (targets.isEmpty() || targets.contains(key)) cancel(key);
         pending=false;
         queued.clear();
         active = true;
@@ -96,11 +158,19 @@ public final class Events {
     private synchronized void finished() {
         active = false;
         if (closing && lifecycle!=null) lifecycle.complete(null);
-        else drain();
+        else if (!closing) {
+            // Rearm after success or failure, never while the previous batch still owns the board.
+            for (String key:intervals.keySet())
+                if ((batch.isEmpty() || batch.contains(key)) && !queued.contains(key)) schedule(key);
+            drain();
+        }
     }
 
     public synchronized void stop() {
         closing = true;
+        intervals.keySet().forEach(this::cancel);
+        intervals.clear();
+        queued.clear();
         if (console != null) console.cancel();
         if (!active && lifecycle != null) lifecycle.complete(null);
     }

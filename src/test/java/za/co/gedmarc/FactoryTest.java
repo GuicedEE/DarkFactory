@@ -201,6 +201,12 @@ class FactoryTest {
         assertThrows(IllegalArgumentException.class,()->plans.save(request).await().atMost(timeout));
         writer.put("harness","Claude");
         plan.getJsonArray("agents").getJsonObject(3).put("harness","REST").put("model","Sol62").put("effort","Medium");
+        assertEquals(5,plan.getInteger("pollMinutes"));
+        for (Number invalid:List.of(0,1441,1.5)) {
+            plan.put("pollMinutes",invalid);
+            assertThrows(IllegalArgumentException.class,()->plans.save(request).await().atMost(timeout));
+        }
+        plan.put("pollMinutes",12);
         plans.save(request).await().atMost(timeout);
         assertThrows(IllegalArgumentException.class,()->plans.save(request).await().atMost(timeout));
         assertTrue(factory.selected().await().atMost(timeout).stream().noneMatch(t->t.organization().equalsIgnoreCase(org)));
@@ -208,6 +214,9 @@ class FactoryTest {
         try {
             var restarted=new Factory(Main.launch.config(),IGuiceContext.get(Api.class),IGuiceContext.get(History.class),IGuiceContext.get(Delivery.class));
             var team=restarted.selected().await().atMost(timeout).stream().filter(t->t.organization().equals(org)).findFirst().orElseThrow();
+            var board=restarted.plans.load().await().atMost(timeout).stream().filter(b->b.team().equals(team)).findFirst().orElseThrow();
+            assertEquals(12,board.minutes());
+            assertFalse(board.polling());
             assertEquals(Config.Mode.RUN,team.mode());
             assertTrue(team.updateGitHub());
             assertEquals(List.of("mvn","verify"),team.tests().get(org+"/Repo").command());
@@ -219,7 +228,7 @@ class FactoryTest {
             assertNull(team.harnessFor(team.agents().get(3),Harness.Codex));
             assertEquals(Models.Effort.Medium,team.agents().get(3).effort());
             assertThrows(IllegalArgumentException.class,()->plans.save(request.copy().put("project",24)).await().atMost(timeout));
-            plans.save(request.put("revision",1).put("reset",true)).await().atMost(timeout);
+            assertEquals(5,plans.save(request.put("revision",1).put("reset",true)).await().atMost(timeout));
             assertTrue(factory.selected().await().atMost(timeout).stream().anyMatch(t->t.organization().equalsIgnoreCase(org) && t.mode()==Config.Mode.MONITOR));
         } finally {
             factory.select(org,23,false).await().atMost(timeout);
@@ -263,6 +272,72 @@ class FactoryTest {
         } finally {
             factory.select(org,41,false).await().atMost(timeout);
             factory.select(org,42,false).await().atMost(timeout);
+            server.close();
+        }
+    }
+
+    @Test @SuppressWarnings("unchecked")
+    void continuousPolling(Vertx vertx) throws Exception {
+        Assumptions.assumeTrue(Main.launch!=null);
+        var scans=new AtomicInteger();
+        var server=vertx.createHttpServer().requestHandler(req->{
+            if (req.path().endsWith("/fields")) {
+                if (scans.incrementAndGet()==1) req.response().setStatusCode(503).end();
+                else req.response().end("[{\"name\":\"Status\",\"id\":123}]");
+            } else req.response().end("[]");
+        }).listen(0,"127.0.0.1").toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
+        var history=IGuiceContext.get(History.class);
+        var api=new Api(history,IGuiceContext.get(RestClients.class),"http://127.0.0.1:"+server.actualPort(),null);
+        var factory=new Factory(Main.launch.config(),api,history,IGuiceContext.get(Delivery.class));
+        // Capture only scheduler timers. HTTP and database operations use real Vert.x.
+        var callbacks=new ConcurrentHashMap<Long,io.vertx.core.Handler<Long>>();
+        var ids=new AtomicLong();
+        var delay=new AtomicLong();
+        var clock=(Vertx)java.lang.reflect.Proxy.newProxyInstance(Vertx.class.getClassLoader(),new Class[]{Vertx.class},
+            (proxy,method,args)->switch(method.getName()) {
+                case "setTimer" -> {
+                    long id=ids.incrementAndGet();
+                    delay.set((long)args[0]);
+                    callbacks.put(id,(io.vertx.core.Handler<Long>)args[1]);
+                    yield id;
+                }
+                case "cancelTimer" -> callbacks.remove(args[0])!=null;
+                default -> throw new AssertionError(method);
+            });
+        var events=new za.co.gedmarc.orchestration.Events(factory,clock);
+        var restored=new za.co.gedmarc.orchestration.Events(factory,clock);
+        var timeout=java.time.Duration.ofSeconds(5);
+        String org="timer-"+UUID.randomUUID().toString().substring(0,8);
+        try {
+            events.control(org,15,true).await().atMost(timeout);
+            for(int i=0;i<500 && events.nextPolls().isEmpty();i++) Thread.sleep(10);
+            assertEquals(1,scans.get());
+            assertEquals(300000,delay.get());
+            assertEquals(1,callbacks.size());
+            long id=ids.get();
+            callbacks.remove(id).handle(id);
+            for(int i=0;i<500 && events.nextPolls().isEmpty();i++) Thread.sleep(10);
+            assertEquals(2,scans.get());
+            assertEquals(1,callbacks.size());
+            events.stop();
+            assertTrue(callbacks.isEmpty());
+            restored.restorePolling().await().atMost(timeout);
+            assertTrue(restored.nextPolls().containsKey(org+"/15"));
+            restored.updateInterval(org,15,8);
+            assertEquals(480000,delay.get());
+            assertEquals(1,callbacks.size());
+            long stale=ids.get();
+            var callback=callbacks.get(stale);
+            restored.control(org,15,false).await().atMost(timeout);
+            callback.handle(stale);
+            assertTrue(callbacks.isEmpty());
+            assertTrue(restored.nextPolls().isEmpty());
+            assertEquals("Idle",restored.status());
+            assertEquals(2,scans.get());
+        } finally {
+            events.stop();
+            restored.stop();
+            factory.select(org,15,false).await().atMost(timeout);
             server.close();
         }
     }

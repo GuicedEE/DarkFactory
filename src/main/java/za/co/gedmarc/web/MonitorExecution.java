@@ -53,6 +53,7 @@ final class MonitorExecution {
         scopeCount() {return this.plan.repositories.reduce((n:number,r:any)=>n+r.issues.length,0);}
         planProblem() {
             const p=this.plan;
+            if(!Number.isInteger(p.pollMinutes) || p.pollMinutes<1 || p.pollMinutes>1440) return 'Enter a polling interval of 1–1440 whole minutes.';
             if(!p.label.trim() || !(p.concurrency>=1) || !Number.isInteger(p.concurrency)) return 'Enter a label and a positive whole number of concurrent issues.';
             if(p.agents.filter((a:any)=>a.role==='IMPLEMENTER').length!==1 || !p.agents.some((a:any)=>a.role==='REVIEWER'))
                 return 'The team needs exactly one implementer and at least one reviewer.';
@@ -81,6 +82,7 @@ final class MonitorExecution {
                 this.applySettings(await this.command('execution',{organization:b.organization,project:b.project,
                     revision:b.revision || 0,reset,plan:reset?undefined:this.plan}));
                 this.editing=null;
+                this.activity();
                 this.notice=(reset?'Restored ':'Saved ')+b.organization+' #'+b.project+'. '+(b.enabled?'Applies on the next scan.':'Board remains paused.');
                 this.scrollEditor();
             } catch(error:any){
@@ -104,6 +106,7 @@ final class MonitorExecution {
                 </select></label>
                 <label>Required issue label<input [(ngModel)]="plan.label" maxlength="128"></label>
                 <label>Concurrent issues<input type="number" min="1" [(ngModel)]="plan.concurrency"></label>
+                <label>Poll interval (minutes)<input type="number" min="1" max="1440" step="1" [(ngModel)]="plan.pollMinutes"></label>
                 <label>Default runner<select [(ngModel)]="plan.harness">
                   <option value="">Inherit · {{catalog.defaultRunner}}</option>
                   @for(h of ['Codex','Freehand','Claude','REST'];track h){<option [value]="h">{{h}}</option>}
@@ -180,6 +183,7 @@ final class MonitorExecution {
             @if(step==='Review'){
               <div class="admin-box exec-review">
                 <h2>{{plan.mode==='RUN'?'Run scoped issues':'Monitor only'}} · {{scopeCount()}} scoped issues</h2>
+                <p>Poll every {{plan.pollMinutes}} min after each batch. {{editing.polling?'Polling will continue.':'Click Start to enable polling.'}}</p>
                 @for(a of plan.agents;track a){
                   <div class="review-row"><strong>{{a.name}}</strong><span>{{a.role}}</span><span>{{modelFor(a)?.name}}</span><span>{{a.effort}} · {{runnerFor(a)}}</span></div>
                 }

@@ -70,12 +70,18 @@ public final class Factory {
     }
 
     public Uni<Void> select(String org,int project,boolean enabled) {
+        return selection(org,project,enabled,false).replaceWithVoid();
+    }
+
+    Uni<Integer> selection(String org,int project,boolean enabled,boolean polling) {
         if (!org.matches("[A-Za-z0-9-]{1,39}") || project<1) throw new IllegalArgumentException();
         var check=enabled ? plans.checkSelection(org,project) : Uni.createFrom().voidItem();
         return check.chain(()->Uni.createFrom().completionStage(() -> history.pool().preparedQuery("""
-            INSERT INTO factory_board_selection(organization,project,enabled) VALUES($1,$2,$3)
-            ON CONFLICT(organization,project) DO UPDATE SET enabled=excluded.enabled
-            """).execute(io.vertx.sqlclient.Tuple.of(org.toLowerCase(Locale.ROOT),project,enabled)).toCompletionStage()))
+            INSERT INTO factory_board_selection(organization,project,enabled,polling) VALUES($1,$2,$3,$4)
+            ON CONFLICT(organization,project) DO UPDATE SET enabled=excluded.enabled,
+                polling=excluded.enabled AND (excluded.polling OR factory_board_selection.polling)
+            RETURNING poll_minutes
+            """).execute(io.vertx.sqlclient.Tuple.of(org.toLowerCase(Locale.ROOT),project,enabled,polling)).toCompletionStage()))
             .invoke(ignored->{
                 String board=key(org,project);
                 if (enabled) paused.remove(board);
@@ -84,7 +90,7 @@ public final class Factory {
                     stops.merge(board,1L,Long::sum);
                 }
             })
-            .replaceWithVoid();
+            .map(rows->rows.iterator().next().getInteger("poll_minutes"));
     }
 
     public Uni<List<Orchestrator>> selected() {

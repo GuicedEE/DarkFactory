@@ -22,7 +22,8 @@ public final class BoardPlans {
         this.history=history;
     }
 
-    public record Board(Orchestrator team,boolean enabled,int revision) {}
+    public static final int DEFAULT_MINUTES=5;
+    public record Board(Orchestrator team,boolean enabled,int revision,boolean polling,int minutes) {}
 
     private static String id(String org,int number) { return org.toLowerCase(Locale.ROOT)+"/"+number; }
 
@@ -36,11 +37,11 @@ public final class BoardPlans {
 
     public Uni<List<Board>> load() {
         return Uni.createFrom().completionStage(() -> history.pool().query(
-            "SELECT organization,project,enabled,execution,revision FROM factory_board_selection").execute().toCompletionStage())
+            "SELECT organization,project,enabled,execution,revision,polling,poll_minutes FROM factory_board_selection").execute().toCompletionStage())
             .map(rows -> {
                 var boards=new LinkedHashMap<String,Board>();
                 for (var team:config.orchestrators())
-                    boards.put(id(team.organization(),team.project()),new Board(team,true,0));
+                    boards.put(id(team.organization(),team.project()),new Board(team,true,0,false,DEFAULT_MINUTES));
                 for (var row:rows) {
                     var plan=row.getJsonObject("execution");
                     var org=row.getString("organization");
@@ -48,7 +49,8 @@ public final class BoardPlans {
                     var base=defaults(plan==null ? org : plan.getString("organization"),number);
                     if (!base.organization().equalsIgnoreCase(org)) throw new IllegalStateException("Mismatched board owner");
                     var team=plan==null ? base : decode(base,plan);
-                    boards.put(id(org,number),new Board(team,row.getBoolean("enabled"),row.getInteger("revision")));
+                    boards.put(id(org,number),new Board(team,row.getBoolean("enabled"),row.getInteger("revision"),
+                        row.getBoolean("polling"),row.getInteger("poll_minutes")));
                 }
                 return List.copyOf(boards.values());
             });
@@ -83,7 +85,7 @@ public final class BoardPlans {
     }
 
     /** Upsert the plan without enabling a paused or previously unknown board. */
-    public Uni<Void> save(JsonObject request) {
+    public Uni<Integer> save(JsonObject request) {
         return load().chain(boards -> {
             String org=request.getString("organization");
             int number=request.getInteger("project");
@@ -94,15 +96,19 @@ public final class BoardPlans {
             var team=request.getBoolean("reset",false) ? base : decode(base,request.getJsonObject("plan"));
             check(boards,team);
             var value=request.getBoolean("reset",false) ? null : describe(team);
-            var args=Tuple.of(org.toLowerCase(Locale.ROOT),number,configured,value,expected);
+            Object interval=value==null ? DEFAULT_MINUTES : request.getJsonObject("plan").getValue("pollMinutes",DEFAULT_MINUTES);
+            if (!(interval instanceof Integer minutes) || minutes<1 || minutes>1440)
+                throw new IllegalArgumentException("Use a whole polling interval from 1 to 1440 minutes.");
+            var args=Tuple.of(org.toLowerCase(Locale.ROOT),number,configured,value,expected,minutes);
             return Uni.createFrom().completionStage(()->history.pool().preparedQuery("""
-                INSERT INTO factory_board_selection(organization,project,enabled,execution,revision)
-                VALUES($1,$2,$3,$4,1)
+                INSERT INTO factory_board_selection(organization,project,enabled,execution,revision,poll_minutes)
+                VALUES($1,$2,$3,$4,1,$6)
                 ON CONFLICT(organization,project) DO UPDATE SET execution=excluded.execution,
+                    poll_minutes=excluded.poll_minutes,
                     revision=factory_board_selection.revision+1 WHERE factory_board_selection.revision=$5
                 """).execute(args).toCompletionStage()).invoke(rows->{
                     if (rows.rowCount()!=1) throw new IllegalArgumentException("This board changed. Reopen the editor and try again.");
-                }).replaceWithVoid();
+                }).replaceWith(minutes);
         });
     }
 
@@ -112,7 +118,8 @@ public final class BoardPlans {
             var t=board.team();
             teams.add(new JsonObject().put("organization",t.organization()).put("project",t.project())
                 .put("title",t.name()).put("mode",t.mode().name()).put("enabled",board.enabled())
-                .put("revision",board.revision()).put("plan",describe(t)));
+                .put("polling",board.polling()).put("revision",board.revision())
+                .put("plan",describe(t).put("pollMinutes",board.minutes())));
         }
         var models=new JsonArray();
         for (var model:Models.values()) {
@@ -122,7 +129,8 @@ public final class BoardPlans {
                 .put("provider",model.provider().name()).put("runners",runners));
         }
         var template=config.orchestrators().getFirst();
-        var fresh=describe(template).put("mode","MONITOR").put("concurrency",1).put("repositories",new JsonArray());
+        var fresh=describe(template).put("mode","MONITOR").put("pollMinutes",DEFAULT_MINUTES)
+            .put("concurrency",1).put("repositories",new JsonArray());
         return new JsonObject().put("teams",teams).put("models",models).put("template",fresh)
             .put("defaultRunner",Objects.toString(config.harness(),"REST"))
             .put("maxIssues",config.maxIssues()).put("maxAgents",config.maxAgents());

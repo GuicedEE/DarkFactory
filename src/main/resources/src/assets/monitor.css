@@ -369,7 +369,7 @@ body { margin:0 }
 .factory .exec .exec-options,.factory .exec .model-line,.factory .exec .scope-line,.factory .exec .review-row {
   display:grid; align-items:start; gap:14px; grid-template-columns:repeat(4,minmax(0,1fr))
 }
-.factory .exec .exec-options { margin:14px 0 }
+.factory .exec .exec-options { margin:14px 0; grid-template-columns:repeat(5,minmax(0,1fr)) }
 .factory .exec .model-line { grid-template-columns:1.35fr .8fr 1fr }
 .factory .exec .scope-line { grid-template-columns:140px 1fr auto; padding:12px 0; border-top:1px solid var(--edge) }
 .factory .exec .scope-line button { align-self:center }

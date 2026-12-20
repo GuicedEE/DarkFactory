@@ -55,7 +55,8 @@ public final class MonitorAdmin {
             boolean details=MonitorRouter.access(ctx).administrator();
             answer(ctx,history.pool().preparedQuery(ACTIVITY).execute(io.vertx.sqlclient.Tuple.of(details)).map(rows -> {
                 var data=new JsonObject(rows.iterator().next().getString("payload"));
-                if (details) data.put("queued",new JsonArray(java.util.List.copyOf(events.queuedBoards())));
+                if (details) data.put("queued",new JsonArray(java.util.List.copyOf(events.queuedBoards())))
+                    .put("nextPolls",events.nextPolls());
                 return data.mergeIn(factory.activity(details)).put("state",events.status()).put("admin",details);
             }));
         });
@@ -74,8 +75,10 @@ public final class MonitorAdmin {
             .map(list -> new JsonObject().put("users",list))));
         router.post("/api/monitor/admin/boards").handler(ctx -> {
             var b=ctx.body().asJsonObject();
-            answer(ctx,Future.fromCompletionStage(factory.select(b.getString("organization"),b.getInteger("project"),
-                b.getBoolean("enabled")).subscribeAsCompletionStage()).compose(v->settings()));
+            String org=b.getString("organization");
+            int project=b.getInteger("project");
+            var selection=b.getBoolean("enabled") ? factory.select(org,project,true) : events.control(org,project,false);
+            answer(ctx,Future.fromCompletionStage(selection.subscribeAsCompletionStage()).compose(v->settings()));
         });
         router.post("/api/monitor/admin/board-control").handler(ctx -> {
             var body=ctx.body().asJsonObject();
@@ -88,16 +91,14 @@ public final class MonitorAdmin {
                 return;
             }
             boolean start=action.equals("start");
-            answer(ctx,Future.fromCompletionStage(factory.select(org,project,start).subscribeAsCompletionStage())
-                .compose(v -> {
-                    if (start) events.startBoard(org,project);
-                    else events.stopBoard(org,project);
-                    return settings();
-                }));
+            answer(ctx,Future.fromCompletionStage(events.control(org,project,start).subscribeAsCompletionStage())
+                .compose(v -> settings()));
         });
         router.post("/api/monitor/admin/execution").handler(ctx -> {
             var body=ctx.body().asJsonObject();
-            var saved=Future.fromCompletionStage(factory.plans.save(body).subscribeAsCompletionStage());
+            var saved=Future.fromCompletionStage(factory.plans.save(body).invoke(minutes ->
+                events.updateInterval(body.getString("organization"),body.getInteger("project"),minutes))
+                .subscribeAsCompletionStage());
             answer(ctx,saved.compose(ignored->settings()).recover(error -> {
                 String message=error instanceof IllegalArgumentException ? error.getMessage() : "Check all required board settings.";
                 ctx.response().setStatusCode(400);

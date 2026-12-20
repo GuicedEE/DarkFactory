@@ -26,7 +26,8 @@ public final class Application implements IGuicePostStartup<Application>, IGuice
 
     @Override public List<Uni<Boolean>> postLoad() {
         running.set(this);
-        return List.of(history.initialize().replaceWith(true));
+        return List.of(history.initialize().chain(() -> launch.once() ? Uni.createFrom().voidItem()
+            : events.restorePolling()).replaceWith(true));
     }
 
     void run() {
