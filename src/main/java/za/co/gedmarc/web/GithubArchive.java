@@ -8,14 +8,24 @@ import za.co.gedmarc.history.History;
 /** Local opt-in archive. The importer owns these tables, independently of factory dispatch. */
 final class GithubArchive {
     private static final String INDEX = """
-        SELECT coalesce(json_agg(row ORDER BY ts DESC, id),'[]')::text AS payload FROM (
+        SELECT json_build_object(
+            'boards', (SELECT coalesce(json_agg(json_build_object(
+                'id',id,'project',(data->>'number')::int,'title',data->>'title',
+                'organization',split_part(data->>'url','/',5),
+                'state',CASE WHEN (data->>'closed')::boolean THEN 'CLOSED' ELSE 'OPEN' END
+            ) ORDER BY (data->>'number')::int DESC),'[]') FROM factory_github_project),
+            'issues',coalesce(json_agg(row ORDER BY ts DESC, id),'[]')
+        )::text AS payload FROM (
             SELECT m.id, i.id AS node, (p.data->>'number')::int AS project,
                    p.data->>'title' AS orchestrator, m.data->>'status' AS status,
-                   m.data->'archived' AS archived, 'GuicedEE' AS organization,
+                   m.data->'archived' AS archived, split_part(p.data->>'url','/',5) AS organization,
+                   i.data#>>'{repository,nameWithOwner}' AS repository,
+                   i.data->>'createdAt' AS created, i.data->>'closedAt' AS closed,
                    (i.data#>>'{repository,nameWithOwner}') || '#' || (i.data->>'number') AS issue,
                    i.data->>'title' AS title, i.data->>'state' AS state,
                    i.data->>'updatedAt' AS ts, i.data->>'stateReason' AS reason,
-                   (SELECT count(*) FROM factory_github_work w WHERE w.issue_id=i.id) AS entries
+                   (SELECT coalesce(json_agg(w.data->>'createdAt'),'[]')
+                    FROM factory_github_work w WHERE w.issue_id=i.id) AS activity
             FROM factory_github_item m JOIN factory_github_project p ON p.id=m.project_id
                  JOIN factory_github_issue i ON i.id=m.issue_id
         ) row

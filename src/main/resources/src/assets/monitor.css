@@ -117,3 +117,87 @@ body { margin:0 }
 .factory .brief summary { cursor:pointer }
 .factory .body { white-space:pre-wrap; overflow-wrap:anywhere; font-size:14px; margin:10px 0; max-height:320px; overflow:auto }
 .factory .sections { flex-wrap:wrap }
+
+/* Calendar and activity brush */
+.factory .period { background:white; border:1px solid var(--edge); border-radius:18px; padding:16px 24px 12px; margin-bottom:22px }
+.factory :is(.period-tools,.dates,.presets,.zoom,.axis,.dimensions,.crumb,.tile-top,.tile-footer) {
+  display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+}
+.factory .period-tools,.factory .axis,.factory .tile-top,.factory .tile-footer { justify-content:space-between }
+.factory .presets { gap:4px }
+.factory .period wa-button::part(base) { font-size:13px; height:34px; min-height:34px; padding-inline:12px }
+.factory .dates label,.factory .control { font-size:12px; font-weight:600; color:var(--muted) }
+.factory .dates input,.factory .filter {
+  min-width:0; height:36px; border:1px solid #c5d9d2; border-radius:9px; padding:0 9px;
+  font:500 14px var(--wa-font-family-body); color:var(--ink); background:white;
+}
+.factory .dates input { margin-left:8px; width:148px }
+.factory .zoom { color:var(--accent); font-weight:600; font-size:14px }
+.factory .zoom div { min-width:62px; text-align:center }
+.factory .period [role=alert] { color:#9d3320; margin-top:8px }
+.factory .brush {
+  height:52px; position:relative; display:flex; gap:2px; align-items:flex-end;
+  margin:20px 6px 8px; touch-action:none; user-select:none; cursor:crosshair;
+  background:repeating-linear-gradient(90deg,#ebf1ee 0 1px,transparent 1px 12.5%);
+}
+.factory .bin { flex:1; background:#80b7a6; border-radius:3px 3px 0 0 }
+.factory .window { position:absolute; height:100%; top:0; background:#38cf951f; border-block:2px solid #0d856d; cursor:grab }
+.factory .window:active { cursor:grabbing }
+.factory .grip {
+  position:absolute; top:-2px; height:calc(100% + 4px); width:14px; background:#0c765e;
+  display:grid; place-items:center; border-radius:5px; cursor:ew-resize; box-shadow:0 2px 5px #173f3225;
+}
+.factory .grip::after { content:""; width:4px; height:14px; border-inline:1px solid white }
+.factory .grip.lo { left:-10px }
+.factory .grip.hi { right:-10px }
+.factory .axis { font-size:12px; color:var(--muted) }
+.factory .dimensions,.factory .crumb { width:100% }
+.factory .dimensions { align-items:end; gap:12px; margin:4px 0 }
+.factory .control { display:grid; gap:4px; flex:1; min-width:125px; margin:0 }
+.factory .filter { width:100%; height:40px }
+.factory .tiles { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(335px,100%),1fr)); gap:15px }
+.factory .project-tile {
+  display:flex; align-items:stretch; flex-direction:column; gap:12px; background:white; padding:20px;
+  color:var(--ink); height:auto; text-align:left; white-space:normal; border:1px solid var(--edge);
+  border-radius:16px; cursor:pointer; box-shadow:0 4px 12px #16362c06; font:inherit;
+}
+.factory .project-tile:hover,.factory .project-tile:focus-visible { border-color:#109977; box-shadow:0 4px 16px #154f3614 }
+.factory .project-name { flex:1; font-size:18px; font-weight:650; letter-spacing:-.4px; overflow-wrap:anywhere }
+.factory .ratio { height:6px; border-radius:4px; overflow:hidden; background:#deebe7 }
+.factory .closed-fill { background:var(--accent); height:100% }
+.factory .action { color:var(--accent); font-weight:650; font-size:14px }
+.factory .project-group .overline { overflow-wrap:anywhere }
+.factory .metric { --spacing:17px }
+.factory .metrics { margin:18px 0 }
+.factory .value { margin-top:4px }
+.factory .workspace { padding-top:24px }
+@media(max-width:780px) {
+  .factory .period { padding:14px }
+  .factory .period-tools { gap:14px }
+  .factory .dates { width:100%; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .factory .dates input { width:100%; margin:4px 0 0; display:block }
+  .factory .axis div:nth-child(2) { display:none }
+  .factory .presets { width:100%; justify-content:space-between }
+  .factory .period wa-button::part(base) { padding-inline:8px }
+  .factory .dimensions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .factory .control { min-width:0 }
+  .factory .metric { --spacing:12px }
+}
+.factory .zoom button {
+  height:34px; width:36px; border-radius:9px; color:var(--ink); border:1px solid #c5d9d2;
+  background:#f5faf8; cursor:pointer; font-size:18px; padding:0;
+}
+.factory .zoom button:hover { color:white; background:var(--accent) }
+.factory .dates label { display:flex; align-items:center; width:auto; margin:0 }
+.factory .runtime-filters { display:flex; gap:12px; flex-wrap:wrap }
+.factory .group-name {
+  position:sticky; top:0; z-index:1; background:#edf5f2; color:var(--accent); font-weight:600;
+  padding:10px 18px; overflow-wrap:anywhere;
+}
+.factory .tools { scroll-margin-top:14px }
+@media(min-width:781px) {
+  .factory .dates { flex-wrap:nowrap }
+}
+@media(max-width:780px) {
+  .factory .dates label { display:block }
+}

@@ -13,7 +13,7 @@ import com.jwebmp.core.base.html.DivSimple;
 @NgImportReference(value="ChangeDetectorRef", reference="@angular/core")
 @NgImportReference(value="FormsModule", reference="@angular/forms")
 @com.jwebmp.core.base.angular.client.annotations.references.NgImportModule("FormsModule")
-@NgField("""
+@NgField(MonitorRange.FIELDS + """
     private cd = inject(ChangeDetectorRef);
     busy = false;
     error = '';
@@ -32,14 +32,29 @@ import com.jwebmp.core.base.html.DivSimple;
     timeline: any[] = [];
     projects: any[] = [];
     boards: any[] = [];
-    board = '';
+    groups: any[] = [];
+    board: any;
+    groupBy = '';
+    organization = '';
+    repository = '';
+    organizations: string[] = [];
+    repositories: string[] = [];
+    projectState = '';
+    issueState = '';
+    activeOnly = false;
+    issueGroup = '';
+    previousRepo = '';
+    projectQuery = '';
+    allEvents: any[] = [];
+    allCalls: any[] = [];
+    get archive() { return this.section==='Projects' || (this.section==='Issues' && this.boards.length>0); }
     projectMetrics: any[] = [];
     evidence: any;
     workError = '';
     private pending?: AbortController;
     """)
 @NgOnInit("this.refresh();")
-@NgMethod("""
+@NgMethod(MonitorRange.METHODS + """
     async refresh() {
         if (this.busy) return;
         this.busy = true;
@@ -55,30 +70,21 @@ import com.jwebmp.core.base.html.DivSimple;
             if (response.headers.has('X-GitHub-History')) {
                 const index = await fetch('/api/monitor/projects', {cache:'no-store',signal:AbortSignal.timeout(15000)});
                 if (!index.ok) throw new Error();
-                this.projects = await index.json();
-                this.boards = Array.from(new Map(this.projects.map(r=>[r.project,r])).values())
-                    .sort((a,b)=>b.project-a.project);
-                if (!this.updated && this.projects.length) this.section = 'Projects';
+                const archive = await index.json();
+                this.boards = archive.boards;
+                this.projects = archive.issues.map((r:any)=>({...r,
+                    days:[r.created,r.closed,r.ts,...r.activity].filter(Boolean).map(t=>this.day(new Date(t))),
+                    workDays:r.activity.map((t:string)=>this.day(new Date(t)))}));
+                this.organizations = [...new Set<string>(this.boards.map(b=>b.organization))].sort();
+                if (!this.updated && this.boards.length) this.section = 'Projects';
             }
-            this.events = data.events;
-            this.calls = data.calls;
-            this.polls = this.events.filter(e => !e.issue && ['SCANNED','FAILED'].includes(e.state));
-            const latest = new Map<string, any>();
-            for (const e of [...this.events, ...this.calls]) {
-                if (e.issue && !latest.has(e.issue)) latest.set(e.issue,e);
+            this.allEvents=data.events;
+            this.allCalls=data.calls;
+            for (const r of [...this.allEvents,...this.allCalls]) {
+                r.day=this.day(new Date(r.ts));
+                this.floor=Math.min(this.floor,r.day);
             }
-            this.issues = [...latest.values()].sort((a,b)=>Date.parse(b.ts)-Date.parse(a.ts));
-            const counts = new Map<string,number>();
-            for (const c of this.calls) counts.set(c.kind,(counts.get(c.kind) || 0)+1);
-            this.mix = Array.from(counts,([kind,count])=>({kind,count})).sort((a,b)=>b.count-a.count);
-            const priced = this.calls.filter(c => c.cost_usd != null);
-            const failed = this.calls.filter(c => c.state === 'FAILED').length;
-            this.metrics = [
-                {icon:'code-branch', label:'Issues touched', value:this.issues.length, hint:this.events.length+' recorded events'},
-                {icon:'wave-pulse', label:'Calls', value:this.calls.length, hint:failed+' failed'},
-                {icon:'satellite-dish', label:'Board polls', value:this.polls.length, hint:this.polls.filter(p => p.state==='SCANNED').length+' successful'},
-                {icon:'coins', label:'Known cost', value:priced.length ? this.money(priced.reduce((s,c)=>s+c.cost_usd,0)) : '—', hint:priced.length+' calls priced'}
-            ];
+            for (const r of this.projects) this.floor=Math.min(this.floor,...r.days);
             this.filter(true);
             this.updated = new Date().toLocaleTimeString();
         } catch {
@@ -96,22 +102,153 @@ import com.jwebmp.core.base.html.DivSimple;
     time(ts:string) { return new Date(ts).toLocaleString(); }
 
     open(section:string, query='') {
-        this.section = section;
-        this.failures = false;
-        this.query = query;
+        this.section=section;
+        this.failures=false;
+        this.query=query;
+        this.board=undefined;
+        this.projectQuery='';
         this.filter();
     }
 
-    filter(keep=false) {
-        const scoped = this.projects.filter(r=>!this.board || String(r.project)===this.board);
-        const distinct = Array.from(new Map(scoped.map(r=>[r.node,r])).values());
-        this.projectMetrics = [
-            {icon:'code-branch',label:'Issues',value:distinct.length,hint:scoped.length+' board entries'},
-            {icon:'folder-open',label:'Open',value:distinct.filter(r=>r.state==='OPEN').length,hint:'GitHub issue state'},
-            {icon:'circle-check',label:'Closed',value:distinct.filter(r=>r.state==='CLOSED').length,hint:'Includes unplanned closures'},
-            {icon:'clock-rotate-left',label:'History',value:distinct.reduce((n,r)=>n+r.entries,0),hint:'Comments and events'}
+    openBoard(b:any) {
+        this.projectQuery=this.query;
+        this.previousRepo=this.repository;
+        this.query='';
+        this.board=b;
+        if (b.repo) this.repository=b.repo;
+        this.section='Issues';
+        this.filter();
+        document.querySelector('.factory .tools')?.scrollIntoView({block:'start'});
+    }
+
+    back() {
+        this.section='Projects';
+        this.board=undefined;
+        this.query=this.projectQuery;
+        this.repository=this.previousRepo;
+        this.filter();
+    }
+
+    resetFilters() {
+        this.organization=this.repository=this.query=this.projectState=this.issueState=this.groupBy=this.issueGroup='';
+        this.activeOnly=this.failures=false;
+        this.board=undefined;
+        this.preset('3M');
+    }
+
+    runtime() {
+        const projects=new Set(this.boards.filter(b=>b.state===this.projectState).map(b=>b.organization+'/'+b.project));
+        const issues=new Set(this.projects.filter(r=>r.state===this.issueState).map(r=>r.issue));
+        const matches=(r:any)=>(!this.projectState || projects.has(r.organization+'/'+r.project))
+            && (this.section==='Poll audits' || !this.issueState || issues.has(r.issue));
+        const events=this.allEvents.filter(matches), calls=this.allCalls.filter(matches);
+        this.histogram([...events,...calls].map(r=>r.day));
+        this.events=events.filter(r=>this.inside(r.day));
+        this.calls=calls.filter(r=>this.inside(r.day));
+        this.polls = this.events.filter(e => !e.issue && ['SCANNED','FAILED'].includes(e.state));
+        const latest = new Map<string, any>();
+        for (const e of [...this.events, ...this.calls]) {
+            if (e.issue && !latest.has(e.issue)) latest.set(e.issue,e);
+        }
+        this.issues = [...latest.values()].sort((a,b)=>Date.parse(b.ts)-Date.parse(a.ts));
+        const counts = new Map<string,number>();
+        for (const c of this.calls) counts.set(c.kind,(counts.get(c.kind) || 0)+1);
+        this.mix = Array.from(counts,([kind,count])=>({kind,count})).sort((a,b)=>b.count-a.count);
+        const priced = this.calls.filter(c => c.cost_usd != null);
+        const failed = this.calls.filter(c => c.state === 'FAILED').length;
+        this.metrics = [
+            {icon:'code-branch', label:'Issues touched', value:this.issues.length, hint:this.events.length+' recorded events'},
+            {icon:'wave-pulse', label:'Calls', value:this.calls.length, hint:failed+' failed'},
+            {icon:'satellite-dish', label:'Board polls', value:this.polls.length, hint:this.polls.filter(p => p.state==='SCANNED').length+' successful'},
+            {icon:'coins', label:'Known cost', value:priced.length ? this.money(priced.reduce((s,c)=>s+c.cost_usd,0)) : '—', hint:priced.length+' calls priced'}
         ];
-        const source = this.section==='Projects' ? scoped : this.section==='Issues' ? this.issues : this.section==='Calls' ? this.calls : this.polls;
+    }
+
+    archiveRows() {
+        const orgMatches=(r:any)=>!this.organization || this.organization===r.organization;
+        this.repositories=[...new Set<string>(this.projects.filter(orgMatches).map(r=>r.repository))].sort();
+        const matches=(r:any)=>!this.repository || r.repository===this.repository;
+        const scope=this.projects.filter(r=>orgMatches(r) && matches(r));
+        const byProject=new Map<string,any[]>();
+        for(const r of scope) {
+            const key=r.organization+'/'+r.project;
+            if (!byProject.has(key)) byProject.set(key,[]);
+            byProject.get(key)!.push(r);
+        }
+        const q=this.query.trim().toLowerCase();
+        const listing=this.section==='Projects';
+        const boards=this.boards.filter(b=>orgMatches(b) && (!this.board || b.id===this.board.id)
+            && (!listing || ('#'+b.project+' '+b.title+' '+b.organization).toLowerCase().includes(q)))
+            .map(b=>({...b,items:byProject.get(b.organization+'/'+b.project) || []}))
+            .filter(b=>!this.repository || b.items.length);
+        const unique=(items:any[])=>Array.from(new Map(items.map(r=>[r.node,r])).values());
+        const inPeriod=(r:any)=>r.days.some((d:number)=>this.inside(d));
+        const issueMatches=(r:any)=>!this.issueState || r.state===this.issueState;
+        const visible=boards.filter(b=>!this.projectState || b.state===this.projectState);
+        const candidates=unique(visible.flatMap(b=>b.items));
+        this.histogram(candidates.filter(issueMatches).flatMap(r=>Array.from(new Set<number>(r.days))));
+        const summary=(b:any,items:any[])=>{
+            const active=items.filter(inPeriod);
+            const open=active.filter(r=>r.state==='OPEN').length;
+            return {...b,count:active.length,open,closed:active.length-open,matching:active.filter(issueMatches).length,
+                percent:active.length ? Math.round(100*(active.length-open)/active.length) : 0};
+        };
+        const summaries=boards.map(b=>summary(b,b.items))
+            .filter(b=>!this.activeOnly || b.count>0)
+            .filter(b=>!this.issueState || b.items.some((r:any)=>inPeriod(r) && issueMatches(r)));
+        const current=summaries.filter(b=>!this.projectState || b.state===this.projectState);
+        const distinct=unique(current.flatMap(b=>b.items)).filter(inPeriod);
+        if (listing) {
+            const open=summaries.filter(b=>b.state==='OPEN').length;
+            this.projectMetrics=[
+                {icon:'folder-open',label:'Projects',value:summaries.length,hint:current.length+' shown'},
+                {icon:'wave-pulse',label:'Open projects',value:open,hint:'Current board state'},
+                {icon:'circle-check',label:'Closed projects',value:summaries.length-open,hint:'Current board state'},
+                {icon:'code-branch',label:'Active issues',value:distinct.filter(issueMatches).length,hint:'Unique in selected dates'}
+            ];
+            const grouped=new Map<string,any[]>();
+            for(const b of current) {
+                const keys:string[]=this.groupBy==='repository'
+                    ? Array.from(new Set<string>(b.items.map((r:any)=>r.repository)))
+                    : [this.groupBy ? b.organization : 'All projects'];
+                if (!keys.length) keys.push('No repository');
+                for(const key of keys) {
+                    const part=this.groupBy==='repository' && b.items.length
+                        ? {...summary(b,b.items.filter((r:any)=>r.repository===key)),repo:key} : b;
+                    if ((this.activeOnly && !part.count) || (this.issueState && !(this.issueState==='OPEN'?part.open:part.closed))) continue;
+                    if (!grouped.has(key)) grouped.set(key,[]);
+                    grouped.get(key)!.push(part);
+                }
+            }
+            this.groups=Array.from(grouped,([key,items])=>({key,items})).sort((a,b)=>a.key.localeCompare(b.key));
+            return current;
+        }
+        const results=distinct.filter(r=>[r.issue,r.title,r.orchestrator,r.status,r.project,r.state].join(' ').toLowerCase().includes(q));
+        const shown=results.filter(issueMatches).map(r=>({...r,entries:r.workDays.filter((d:number)=>this.inside(d)).length}));
+        const open=results.filter(r=>r.state==='OPEN').length;
+        this.projectMetrics=[
+            {icon:'code-branch',label:'Active issues',value:results.length,hint:shown.length+' shown'},
+            {icon:'folder-open',label:'Open issues',value:open,hint:'Current issue state'},
+            {icon:'circle-check',label:'Closed issues',value:results.length-open,hint:'Current issue state'},
+            {icon:'clock-rotate-left',label:'History',value:shown.reduce((n,r)=>n+r.entries,0),hint:'Comments and events'}
+        ];
+        if (this.issueGroup) {
+            const key=(r:any)=>r[this.issueGroup] as string;
+            shown.sort((a,b)=>key(a).localeCompare(key(b)));
+            shown.forEach((r,i)=>r.group=(!i || key(r)!==key(shown[i-1])) ? key(r) : '');
+        }
+        return shown;
+    }
+
+    filter(keep=false) {
+        if (this.archive) {
+            this.rows=this.archiveRows();
+            this.select(this.section==='Projects' ? undefined :
+                (keep && this.rows.find(r=>r.id===this.selected?.id)) || this.rows[0]);
+            return;
+        }
+        this.runtime();
+        const source = this.section==='Calls' ? this.calls : this.section==='Poll audits' ? this.polls : this.issues;
         const kind = this.section === 'Calls' && this.mix.find(m=>m.kind===this.query.trim().toUpperCase());
         this.rows = source.filter(r => (!kind || r.kind===kind.kind) && (!this.failures || r.state==='FAILED') &&
             [r.issue,r.title,r.status,r.kind,r.state,r.organization,r.project,r.orchestrator,r.model,r.agent,r.run_id,r.id,r.exception]
@@ -128,8 +265,8 @@ import com.jwebmp.core.base.html.DivSimple;
             this.pending = new AbortController();
             this.loadWork(r.node,this.pending.signal);
         }
-        this.timeline = !r ? [] : [...this.events,...this.calls]
-            .filter(e=>this.section==='Issues' ? e.issue===r.issue :
+        this.timeline = !r || r.node ? [] : [...this.events,...this.calls]
+            .filter(e=>(this.section==='Issues' || this.section==='Runs') ? e.issue===r.issue :
                 e.run_id===r.run_id || e.scan===r.run_id || e.run_id===r.scan)
             .sort((a,b)=>Date.parse(b.ts)-Date.parse(a.ts));
     }
@@ -140,7 +277,8 @@ import com.jwebmp.core.base.html.DivSimple;
                 {cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
             if (!res.ok) throw new Error();
             const detail = await res.json();
-            if (!signal.aborted) this.evidence = detail;
+            if (!signal.aborted) this.evidence = {...detail,
+                work:detail.work.filter((e:any)=>this.inside(this.day(new Date(e.createdAt))))};
         } catch {
             if (!signal.aborted) this.workError = 'Could not load issue history. Select the issue again to retry.';
         } finally {
@@ -166,7 +304,7 @@ import com.jwebmp.core.base.html.DivSimple;
     }
 
     title(r:any) {
-        if (r.node || this.section==='Issues') return r.issue;
+        if (r.node || this.section==='Issues' || this.section==='Runs') return r.issue;
         if (this.section==='Calls') return r.kind+' · '+(r.agent || r.issue || r.orchestrator);
         return r.organization+' / Project '+r.project;
     }
