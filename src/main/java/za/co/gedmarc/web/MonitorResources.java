@@ -22,6 +22,7 @@ public final class MonitorResources implements AngularResourceProvider, IPageCon
         WebAwesomePageConfigurator.setWaKitCode(KIT);
         System.setProperty("jwebmp.outputDirectory",
             Environment.getSystemPropertyOrEnvironment("jwebmp.outputDirectory","webroot"));
+        if (!KIT.isEmpty()) return;
         WebAwesomePageConfigurator.setBasePath(ROOT);
         WebAwesomePageConfigurator.setThemePath("styles/themes/mellow.css");
         WebAwesomePageConfigurator.setPaletesPath("styles/color/palettes/natural.css");

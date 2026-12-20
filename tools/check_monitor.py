@@ -76,6 +76,27 @@ def check(page):
     amounts = page.locator(".project-focus .amount")
     expect(amounts).to_have_text(["0 closures", "2 failed · 0 blocked", "3m 0s", "200", re.compile(r"^3[.,]5$"), "$0.75"])
     expect(page.locator("wa-chart canvas")).to_have_count(6)
+    expect(page.locator(".sections wa-button[aria-pressed=true]")).to_have_attribute("variant", "brand")
+    expect(page.locator(".presets wa-button[aria-pressed=true]")).to_have_attribute("variant", "brand")
+    # Verify that both the dashboard and Web Awesome canvas follow the active theme.
+    root = page.locator("html")
+    original = root.get_attribute("class") or ""
+    try:
+        colors = set()
+        for mode in ("wa-light", "wa-dark"):
+            root.evaluate("""(el, mode) => {
+                el.classList.remove('wa-light', 'wa-dark');
+                el.classList.add(mode);
+            }""", mode)
+            page.wait_for_function("""() => {
+                const chart = document.querySelector('wa-chart');
+                const caption = document.querySelector('.metric .sub');
+                return chart.chart?.scales.x.options.ticks.color === getComputedStyle(caption).color;
+            }""")
+            colors.add(page.locator(".metric .sub").first.evaluate("el => getComputedStyle(el).color"))
+        assert len(colors) == 2
+    finally:
+        root.evaluate("(el, original) => el.className = original", original)
     choose("Repository", "Example/repo-2")
     expect(amounts).to_have_text(["0 closures", "0 failed · 0 blocked", "—", "—", "—", "—"])
     choose("Repository", "")

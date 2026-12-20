@@ -27,6 +27,12 @@ public class MonitorPage extends DivSimple<MonitorPage> {
             .addAttribute("[variant]",row+".state === 'OPEN' ? 'success' : "+row+".state === 'FAILED' ? 'danger' : "+row+".state === 'STARTED' ? 'warning' : 'neutral'");
     }
 
+    static WaButton<?> toggle(String label, String active) {
+        return new WaButton<>(label).addAttribute("[attr.aria-pressed]",active)
+            .addAttribute("[variant]",active+" ? 'brand' : 'neutral'")
+            .addAttribute("[appearance]",active+" ? 'accent' : 'outlined'");
+    }
+
     public MonitorPage() {
         addClass("factory");
         var header = box("mast").setTag("header");
@@ -94,8 +100,7 @@ public class MonitorPage extends DivSimple<MonitorPage> {
     private DivSimple<?> navigation() {
         var nav = box("sections").setTag("nav");
         for (String section : new String[]{"Projects","Issues","Runs","Calls","Poll audits"}) {
-            var button = new WaButton<>(section).addAttribute("(click)","open('"+section+"')")
-                .addAttribute("[attr.aria-pressed]","section === '"+section+"'");
+            var button = toggle(section,"section === '"+section+"'").addAttribute("(click)","open('"+section+"')");
             String show=switch(section) {
                 case "Projects" -> "boards.length";
                 case "Issues" -> "owner || boards.length";
@@ -130,7 +135,7 @@ public class MonitorPage extends DivSimple<MonitorPage> {
         filters.add(choice("issueState","Issue state",states));
         filters.add(new NgIf<>("!board").add(dimension("organization","Organization","organizations")));
         filters.add(new NgIf<>("!board?.repo").add(dimension("repository","Repository","repositories")));
-        project.add(new WaButton<>("Active only").addAttribute("[attr.aria-pressed]","activeOnly")
+        project.add(toggle("Active only","activeOnly")
             .addAttribute("(click)","activeOnly = !activeOnly; filter()"));
         filters.add(project);
         filters.add(new NgIf<>("section === 'Issues'").add(choice("issueGroup","Group by",
@@ -139,7 +144,7 @@ public class MonitorPage extends DivSimple<MonitorPage> {
         var runtime = box("runtime-filters").add(choice("projectState","Project state",states));
         runtime.add(new NgIf<>("section !== 'Poll audits'").add(choice("issueState","Issue state",states)));
         bar.add(new NgIf<>("boards.length && !archive").add(runtime));
-        bar.add(new NgIf<>("!archive").add(new WaButton<>("Failed only").addAttribute("[attr.aria-pressed]","failures")
+        bar.add(new NgIf<>("!archive").add(toggle("Failed only","failures")
             .addAttribute("(click)","failures = !failures; filter()")));
         return bar;
     }
@@ -174,8 +179,7 @@ public class MonitorPage extends DivSimple<MonitorPage> {
 
     private DivSimple<?> projects() {
         var panel = box("project-list");
-        panel.add(new WaButton<>("All filtered projects").addAttribute("(click)","chooseProject(null)")
-            .addAttribute("[attr.aria-pressed]","!focus"));
+        panel.add(toggle("All filtered projects","!focus").addAttribute("(click)","chooseProject(null)"));
         panel.add(text("sub","Issue counts cover the selected dates. Use Active only to hide projects with no activity."));
         var group = box("project-group");
         group.add(text("overline","{{group.key}} · {{group.items.length}}"));

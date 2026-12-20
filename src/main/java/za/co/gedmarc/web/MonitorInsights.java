@@ -147,8 +147,8 @@ final class MonitorInsights {
             }
             for (const e of entries) bin(e.day).entries.push(e);
             const values=bins.map(b=>this.statistics(b.entries));
-            const series=(label:string,data:any[],color:string)=>({
-                label,data,backgroundColor:color,borderColor:color,borderRadius:4,maxBarThickness:24
+            const series=(label:string,data:any[])=>({
+                label,data,maxBarThickness:24
             });
             const chart=(title:string,summary:string,datasets:any[])=>({
                 title,summary,interval:width===1?'Daily':width===7?'Weekly':width+'-day intervals',
@@ -162,17 +162,17 @@ final class MonitorInsights {
             const t=this.totals;
             this.trends=[
                 chart('Issue velocity',bins.reduce((n,b)=>n+b.closed,0)+' closures',[
-                    series('Opened',bins.map(b=>b.opened),'#719bea'),
-                    series('Closed',bins.map(b=>b.closed),'#13816a')]),
+                    series('Opened',bins.map(b=>b.opened)),
+                    series('Closed',bins.map(b=>b.closed))]),
                 chart('Factory errors',t.errors+' failed · '+t.blocked+' blocked',[
-                    series('Failed',values.map(v=>v.errors),'#ce555b'),
-                    series('Blocked',values.map(v=>v.blocked),'#da9136')]),
+                    series('Failed',values.map(v=>v.errors)),
+                    series('Blocked',values.map(v=>v.blocked))]),
                 chart('Agent time',this.elapsed(t.seconds),[
-                    series('Minutes',values.map(v=>v.seconds==null?null:v.seconds/60),'#8261bf')]),
+                    series('Minutes',values.map(v=>v.seconds==null?null:v.seconds/60))]),
                 chart('Tokens',this.number(t.tokens),[
-                    series('Tokens incl. cache',values.map(v=>v.tokens),'#2b8898')]),
-                chart('AI credits',this.amount(t,'aic'),[series(t.aicEstimated?'AIC incl. estimates':'AIC',values.map(v=>v.aic),'#9060bb')]),
-                chart('Cost in USD',this.amount(t,'usd'),[series(t.usdEstimated?'USD incl. estimates':'USD',values.map(v=>v.usd),'#be7829')])
+                    series('Tokens incl. cache',values.map(v=>v.tokens))]),
+                chart('AI credits',this.amount(t,'aic'),[series(t.aicEstimated?'AIC incl. estimates':'AIC',values.map(v=>v.aic))]),
+                chart('Cost in USD',this.amount(t,'usd'),[series(t.usdEstimated?'USD incl. estimates':'USD',values.map(v=>v.usd))])
             ];
             if (runtime) this.trends.shift();
         }

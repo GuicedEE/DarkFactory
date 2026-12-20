@@ -4,7 +4,6 @@ import com.jwebmp.core.base.angular.components.NgFor;
 import com.jwebmp.core.base.angular.components.NgIf;
 import com.jwebmp.core.base.html.DivSimple;
 import com.jwebmp.core.base.html.Input;
-import com.jwebmp.webawesome.components.button.WaButton;
 
 final class MonitorRange extends DivSimple<MonitorRange> {
     MonitorRange() {
@@ -12,8 +11,7 @@ final class MonitorRange extends DivSimple<MonitorRange> {
         var tools = new DivSimple<>().addClass("period-tools");
         var presets = new DivSimple<>().addClass("presets");
         for (String value : new String[]{"7D","1M","3M","6M","1Y","All"}) {
-            presets.add(new WaButton<>(value).addAttribute("(click)","preset('"+value+"')")
-                .addAttribute("[attr.aria-pressed]","period === '"+value+"'"));
+            presets.add(MonitorPage.toggle(value,"period === '"+value+"'").addAttribute("size","s").addAttribute("(click)","preset('"+value+"')"));
         }
         tools.add(presets);
         var dates = new DivSimple<>().addClass("dates");

@@ -8,10 +8,10 @@ registerIconLibrary('default', {
         svg.setAttribute('fill', 'currentColor');
         const primary = svg.querySelector('.fa-primary');
         const secondary = svg.querySelector('.fa-secondary');
-        if (primary) primary.style.fill = 'var(--fa-primary-color, var(--wa-color-green-50))';
+        if (primary) primary.style.fill = 'var(--fa-primary-color, currentColor)';
         if (secondary) {
-            secondary.style.fill = 'var(--fa-secondary-color, var(--wa-color-yellow-50))';
-            secondary.style.opacity = 'var(--fa-secondary-opacity, 1)';
+            secondary.style.fill = 'var(--fa-secondary-color, currentColor)';
+            secondary.style.opacity = 'var(--fa-secondary-opacity, .5)';
         }
     }
 });
