@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="120" viewBox="0 0 960 120">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#25265f"/>
+      <stop offset=".58" stop-color="#5066af"/>
+      <stop offset="1" stop-color="#36dfc9"/>
+    </linearGradient>
+    <pattern id="windows" width="9" height="8" patternUnits="userSpaceOnUse">
+      <rect width="4" height="3" fill="#75f4de"/>
+    </pattern>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h960v120H0z"/>
+  <circle cx="705" cy="60" r="36" fill="#96ffe4"/>
+  <path fill="#293e80" d="M0 90h44V65h15V46h22v44h39V66h26v15h22v-9h50V42h31v43h95V62h32v23h94V57h52v23h37V38h24v28h18v20h56V71h24v19h43V54h22v30h56V58h32v22h54V44h25v35h57V69h30v51H0z"/>
+  <path fill="#10284e" d="M0 120V79h32v18h30V62h32v21h54v21h60V85h43V60h18v38h76V86h94V73h21v25h80V80h53V57h20V35h5V14h2v21h5v22h18v48h23V83h22V68h32v29h64V73h51v16h39V45h27v54h57V66h22v54z"/>
+  <path fill="url(#windows)" d="M66 67h23v41H66zM597 62h41v46h-41zM703 75h21v16h-21zM870 52h18v52h-18z"/>
+</svg>

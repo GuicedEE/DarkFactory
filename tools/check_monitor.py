@@ -272,6 +272,15 @@ def check_admin(page):
     def click(name):
         page.get_by_role("button", name=name, exact=True).click()
 
+    expect(page.locator("wa-ambiance.live-panel:state(loaded) .live-band")).to_be_visible()
+    viewport = page.viewport_size
+    for width in (1280, 375):
+        page.set_viewport_size({"width": width, "height": 800})
+        gap = page.locator(".live-band").evaluate("""bar =>
+            bar.getBoundingClientRect().top - document.querySelector('header.mast').getBoundingClientRect().bottom
+        """)
+        assert abs(gap) < 1, (width, gap)
+    page.set_viewport_size(viewport)
     click("View activity")
     expect(page.locator(".live-feed")).to_contain_text("Builder")
     click("Hide activity")

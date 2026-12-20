@@ -41,7 +41,9 @@ public final class MonitorResources implements AngularResourceProvider, IPageCon
         return page;
     }
 
-    @Override public java.util.Collection<String> paths() { return java.util.List.of("src/assets/monitor-icons.js", "src/assets/monitor.css"); }
+    @Override public java.util.Collection<String> paths() {
+        return java.util.List.of("src/assets/monitor-icons.js", "src/assets/monitor.css", "src/assets/activity-skyline.svg");
+    }
     @Override public java.io.InputStream open(String path) { return MonitorResources.class.getResourceAsStream("/" + path); }
 
     @Override public IPage<?> configureAngular(IPage<?> page) { return configure(page); }

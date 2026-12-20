@@ -4,6 +4,7 @@ import com.jwebmp.core.base.angular.components.NgFor;
 import com.jwebmp.core.base.angular.components.NgIf;
 import com.jwebmp.core.base.html.DivSimple;
 import com.jwebmp.core.base.html.Input;
+import com.jwebmp.webawesome.components.ambiance.WaAmbiance;
 import com.jwebmp.webawesome.components.badge.WaBadge;
 import com.jwebmp.webawesome.components.button.WaButton;
 import com.jwebmp.webawesome.components.card.WaCard;
@@ -64,8 +65,8 @@ public class MonitorPage extends DivSimple<MonitorPage> {
         add(new NgIf<>("loginOpen && !signedIn").add(login));
         add(new NgIf<>("signedIn && loginError").add(text("notice","{{loginError}}").addAttribute("role","alert")));
         var main = box("workspace").setTag("main");
+        main.add(new WaAmbiance<>().addClass("live-panel").setText(MonitorConsole.LIVE));
         main.add(text("eyebrow","OPERATIONS   /   {{signedIn ? account + (owner ? ' · ALL ORGANIZATIONS' : ' · MEMBER') : 'GUEST · PUBLIC REPOSITORIES'}}"));
-        main.add(text("live-panel",MonitorConsole.LIVE));
         main.add(new NgIf<>("administrator && panel").add(text("administration",MonitorConsole.ADMIN + MonitorExecution.TEMPLATE)));
         main.add(new NgIf<>("!panel").add(text("sub","{{archive ? 'GitHub archive · Current states · Activity in local time' : 'Latest 500 events and 500 calls across all projects · Local time'}}")));
         main.add(new NgIf<>("busy").add(box("notice").add(new WaSpinner<>()).add(text("label","Loading history…")).addAttribute("role","status")));

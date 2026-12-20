@@ -196,6 +196,7 @@ final class MonitorConsole {
     static final String LIVE="""
         @if(pulse && !pulseFailed){
           <section class="live-band">
+            <img data-ambiance-source src="/activity-skyline.svg" alt="" width="960" height="120">
             <div class="live-main">
               <div class="live-state"><span class="live-lamp"></span>Live activity · {{pulse.state}}</div>
               <div class="live-caption">{{pulse.recent.length ? 'Last event · '+time(pulse.recent[0].ts) : 'Waiting for the first event'}}</div>
