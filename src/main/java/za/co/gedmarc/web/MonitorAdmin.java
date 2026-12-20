@@ -23,6 +23,7 @@ public final class MonitorAdmin {
     @Inject Vertx vertx;
     @Inject Factory factory;
     @Inject Events events;
+    @Inject GithubWebhook webhook;
     @Inject History history;
     @Inject Config config;
     private final AtomicBoolean submitting=new AtomicBoolean();
@@ -133,6 +134,7 @@ public final class MonitorAdmin {
     private Future<JsonObject> settings() {
         return users.accounts(null).compose(list->Future.fromCompletionStage(factory.plans.load().subscribeAsCompletionStage())
             .map(boards -> factory.plans.settings(boards).put("users",list).put("github",GithubRequests.enabled())
+                .put("webhook",webhook.enabled()).put("lastDelivery",webhook.lastDelivery())
                 .put("gitAuth",GithubRequests.executionEnabled() ? "GitHub CLI" :
                     !com.guicedee.client.Environment.getSystemPropertyOrEnvironment(config.githubTokenEnv(),"").isBlank()
                     ? "Configured GitHub token" : "GitHub write access not configured")));

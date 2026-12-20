@@ -104,6 +104,24 @@ public final class Api {
         return "";
     }
 
+    private final Map<String,String> projectNodes=new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** GitHub item webhooks identify the project by node ID, not its organization-local number. */
+    public Uni<String> projectNode(Orchestrator team) {
+        String path=team.projectPath();
+        String cached=projectNodes.get(path);
+        if (cached!=null) return Uni.createFrom().item(cached);
+        return github(new History.Run(team,null),null,github+path,null,HttpMethod.GET).map(reply -> {
+            var project=new JsonObject(reply.body());
+            var node=project.getString("node_id");
+            if (node==null || node.isBlank() || project.getInteger("number")!=team.project() ||
+                !team.organization().equalsIgnoreCase(project.getJsonObject("owner").getString("login")))
+                throw new IllegalStateException("Unexpected GitHub project identity");
+            projectNodes.put(path,node);
+            return node;
+        });
+    }
+
     public Uni<Board> scan(History.Run run) {
         var team = run.team();
         String project = team.projectPath();

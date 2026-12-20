@@ -101,6 +101,27 @@ public final class Factory {
         return reconcile(Set.of());
     }
 
+    Uni<Set<String>> webhookTargets(String org,String node,String issue,Set<String> listening) {
+        return plans.load().chain(boards -> {
+            var checks=new ArrayList<Uni<String>>();
+            for (var board:boards) {
+                var team=board.team();
+                String key=key(team.organization(),team.project());
+                if (!board.enabled() || !board.polling() || !listening.contains(key) ||
+                        !team.organization().equalsIgnoreCase(org)) continue;
+                if (node!=null) {
+                    checks.add(api.projectNode(team).map(id -> id.equals(node) ? key : "")
+                        .onFailure().recoverWithItem(""));
+                } else if (team.files().keySet().stream().anyMatch(issue::equalsIgnoreCase)) {
+                    checks.add(Uni.createFrom().item(key));
+                }
+            }
+            if (checks.isEmpty()) return Uni.createFrom().item(Set.<String>of());
+            return Uni.join().all(checks).usingConcurrencyOf(4).andCollectFailures()
+                .map(keys -> keys.stream().filter(k -> !k.isEmpty()).collect(java.util.stream.Collectors.toSet()));
+        });
+    }
+
     // A rapid stop/start must not revive issue work queued by an older scan.
     Uni<Void> reconcile(Set<String> targets) {
         return Uni.createFrom().deferred(() -> {

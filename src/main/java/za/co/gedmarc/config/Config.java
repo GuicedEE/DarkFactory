@@ -84,6 +84,7 @@ public record Config(String databaseEnv, String githubTokenEnv, Harness harness,
                     throw new IllegalArgumentException("Missing test plan for " + repository);
                 for (String path : paths)
                     if (!path.matches("[a-zA-Z0-9_][a-zA-Z0-9_./-]*") || path.contains("..") ||
+                        path.toLowerCase(Locale.ROOT).matches("(.*/)?factory[.](credentials[.]txt|webhook[.]secret)") ||
                         path.contains("/.") || path.contains("//") || path.endsWith("/") ||
                         path.toLowerCase(Locale.ROOT).matches(".*(\\.(pem|key|p12|pfx|jks|keystore)|/id_rsa|^id_rsa|credentials\\.json)$"))
                         throw new IllegalArgumentException("Invalid source path");

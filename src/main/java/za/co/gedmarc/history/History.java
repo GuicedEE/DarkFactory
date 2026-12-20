@@ -28,7 +28,9 @@ public record History(@com.google.inject.name.Named("factory-history") SqlClient
             ALTER TABLE factory_board_selection ADD COLUMN IF NOT EXISTS execution jsonb;
             ALTER TABLE factory_board_selection ADD COLUMN IF NOT EXISTS revision integer NOT NULL DEFAULT 0;
             ALTER TABLE factory_board_selection ADD COLUMN IF NOT EXISTS polling boolean NOT NULL DEFAULT false;
-            ALTER TABLE factory_board_selection ADD COLUMN IF NOT EXISTS poll_minutes integer NOT NULL DEFAULT 5;
+            ALTER TABLE factory_board_selection ADD COLUMN IF NOT EXISTS poll_minutes integer NOT NULL DEFAULT 30;
+            ALTER TABLE factory_board_selection ALTER COLUMN poll_minutes SET DEFAULT 30;
+            UPDATE factory_board_selection SET poll_minutes=30 WHERE revision=0 AND poll_minutes=5;
             CREATE TABLE IF NOT EXISTS factory_history (
                 event_id uuid primary key default gen_random_uuid(),
                 recorded_at timestamptz not null default clock_timestamp(),

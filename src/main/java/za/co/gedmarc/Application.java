@@ -21,13 +21,15 @@ public final class Application implements IGuicePostStartup<Application>, IGuice
     @Inject Events events;
     @Inject History history;
     @Inject Main.Launch launch;
+    @Inject za.co.gedmarc.web.GithubWebhook webhook;
+    @Inject io.vertx.core.Vertx vertx;
 
     @Override public Integer sortOrder() { return 1000; }
 
     @Override public List<Uni<Boolean>> postLoad() {
         running.set(this);
         return List.of(history.initialize().chain(() -> launch.once() ? Uni.createFrom().voidItem()
-            : events.restorePolling()).replaceWith(true));
+            : events.restorePolling().invoke(() -> webhook.connect(vertx,factory))).replaceWith(true));
     }
 
     void run() {

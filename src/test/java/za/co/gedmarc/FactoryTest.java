@@ -201,7 +201,7 @@ class FactoryTest {
         assertThrows(IllegalArgumentException.class,()->plans.save(request).await().atMost(timeout));
         writer.put("harness","Claude");
         plan.getJsonArray("agents").getJsonObject(3).put("harness","REST").put("model","Sol62").put("effort","Medium");
-        assertEquals(5,plan.getInteger("pollMinutes"));
+        assertEquals(30,plan.getInteger("pollMinutes"));
         for (Number invalid:List.of(0,1441,1.5)) {
             plan.put("pollMinutes",invalid);
             assertThrows(IllegalArgumentException.class,()->plans.save(request).await().atMost(timeout));
@@ -228,7 +228,7 @@ class FactoryTest {
             assertNull(team.harnessFor(team.agents().get(3),Harness.Codex));
             assertEquals(Models.Effort.Medium,team.agents().get(3).effort());
             assertThrows(IllegalArgumentException.class,()->plans.save(request.copy().put("project",24)).await().atMost(timeout));
-            assertEquals(5,plans.save(request.put("revision",1).put("reset",true)).await().atMost(timeout));
+            assertEquals(30,plans.save(request.put("revision",1).put("reset",true)).await().atMost(timeout));
             assertTrue(factory.selected().await().atMost(timeout).stream().anyMatch(t->t.organization().equalsIgnoreCase(org) && t.mode()==Config.Mode.MONITOR));
         } finally {
             factory.select(org,23,false).await().atMost(timeout);
@@ -312,7 +312,7 @@ class FactoryTest {
             events.control(org,15,true).await().atMost(timeout);
             for(int i=0;i<500 && events.nextPolls().isEmpty();i++) Thread.sleep(10);
             assertEquals(1,scans.get());
-            assertEquals(300000,delay.get());
+            assertEquals(1800000,delay.get());
             assertEquals(1,callbacks.size());
             long id=ids.get();
             callbacks.remove(id).handle(id);
@@ -339,6 +339,67 @@ class FactoryTest {
             restored.stop();
             factory.select(org,15,false).await().atMost(timeout);
             server.close();
+        }
+    }
+
+    @Test void signedWebhookPickup(Vertx vertx) throws Exception {
+        Assumptions.assumeTrue(Main.launch!=null);
+        String org="hooks-"+UUID.randomUUID().toString().substring(0,8);
+        var scans=new AtomicInteger();
+        var github=vertx.createHttpServer().requestHandler(req->{
+            if (req.path().endsWith("/fields")) {
+                scans.incrementAndGet();
+                req.response().end("[{\"name\":\"Status\",\"id\":123}]");
+            } else if (req.path().endsWith("/15")) {
+                req.response().end(new JsonObject().put("node_id","PVT_example").put("number",15)
+                    .put("owner",new JsonObject().put("login",org)).encode());
+            } else req.response().end("[]");
+        }).listen(0,"127.0.0.1").toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
+        var history=IGuiceContext.get(History.class);
+        var api=new Api(history,IGuiceContext.get(RestClients.class),"http://127.0.0.1:"+github.actualPort(),null);
+        var factory=new Factory(Main.launch.config(),api,history,IGuiceContext.get(Delivery.class));
+        var events=new za.co.gedmarc.orchestration.Events(factory,vertx);
+        var router=io.vertx.ext.web.Router.router(vertx);
+        String key=UUID.randomUUID().toString();
+        var file=Files.writeString(directory.resolve("signing"),key);
+        System.setProperty("FACTORY_WEBHOOK_SECRET_FILE",file.toString());
+        try { new za.co.gedmarc.web.GithubWebhook(events).install(router); }
+        finally { System.clearProperty("FACTORY_WEBHOOK_SECRET_FILE"); }
+        var server=vertx.createHttpServer().requestHandler(router).listen(0,"127.0.0.1").toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
+        var client=io.vertx.ext.web.client.WebClient.create(vertx);
+        var timeout=java.time.Duration.ofSeconds(5);
+        try {
+            var body=new JsonObject().put("organization",new JsonObject().put("login",org))
+                .put("projects_v2_item",new JsonObject().put("project_node_id","PVT_example")).toBuffer();
+            var mac=javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec(key.getBytes(),"HmacSHA256"));
+            var sig="sha256="+HexFormat.of().formatHex(mac.doFinal(body.getBytes()));
+            var request=client.post(server.actualPort(),"127.0.0.1","/api/github/webhook")
+                .putHeader("Content-Type","application/json").putHeader("X-GitHub-Event","projects_v2_item")
+                .putHeader("X-GitHub-Delivery","delivery-1").putHeader("X-Hub-Signature-256",sig);
+            events.control(org,15,true).await().atMost(timeout);
+            for(int i=0;i<500 && events.nextPolls().isEmpty();i++) Thread.sleep(10);
+            assertEquals(1,scans.get());
+            assertEquals(401,request.sendBuffer(body.copy().appendString(" ")).toCompletionStage().toCompletableFuture().get().statusCode());
+            assertEquals(202,request.sendBuffer(body).toCompletionStage().toCompletableFuture().get().statusCode());
+            for(int i=0;i<500 && (scans.get()<2 || events.nextPolls().isEmpty());i++) Thread.sleep(10);
+            assertEquals(2,scans.get());
+            assertTrue(events.nextPolls().containsKey(org+"/15"));
+            assertEquals(204,request.sendBuffer(body).toCompletionStage().toCompletableFuture().get().statusCode());
+            events.webhook(org,"PVT_other",null).await().atMost(timeout);
+            assertEquals("Idle",events.status());
+            events.control(org,15,false).await().atMost(timeout);
+            request.putHeader("X-GitHub-Delivery","delivery-2");
+            assertEquals(202,request.sendBuffer(body).toCompletionStage().toCompletableFuture().get().statusCode());
+            assertEquals("Idle",events.status());
+            assertTrue(events.nextPolls().isEmpty());
+            assertEquals(2,scans.get());
+        } finally {
+            events.stop();
+            factory.select(org,15,false).await().atMost(timeout);
+            client.close();
+            server.close();
+            github.close();
         }
     }
 

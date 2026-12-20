@@ -139,23 +139,24 @@ final class MonitorConsole {
             const busy=this.pulse?.tasks?.some((t:any)=>t.board.toLowerCase()===(b.organization+' #'+b.project).toLowerCase());
             if(busy) return b.enabled?'Running':'Finishing';
             if(this.pulse?.queued?.includes(b.key)) return 'Queued';
-            return b.polling?'Polling':b.enabled?'Selected':'Stopped';
+            return b.polling?(this.catalog.webhook?'Listening':'Polling'):b.enabled?'Selected':'Stopped';
         }
+        deliveryTime() {return new Date(this.catalog.lastDelivery).toLocaleString();}
         pollLabel(b:any) {
-            const minutes=b.plan?.pollMinutes || this.catalog.template?.pollMinutes || 5;
+            const minutes=b.plan?.pollMinutes || this.catalog.template?.pollMinutes || 30;
             const due=this.pulse?.nextPolls?.[b.key];
-            return minutes+' min'+(b.polling && due?' · Next '+new Date(due).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):'');
+            return 'Fallback '+minutes+' min'+(b.polling && due?' · Next '+new Date(due).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):'');
         }
 
         async controlBoard(b:any,action:string) {
             if(this.saving) return;
             const name=b.organization+' #'+b.project;
-            if(action==='start' && b.mode==='RUN' && !confirm('Start '+name+' and poll every '+this.pollLabel(b)+' until stopped? Eligible issues can run agents, update GitHub and push changes.')) return;
+            if(action==='start' && b.mode==='RUN' && !confirm('Start '+name+' with pickup until stopped? '+this.pollLabel(b)+'. Eligible issues can run agents, update GitHub and push changes.')) return;
             this.saving=true;
             this.problem=this.notice='';
             try {
                 this.applySettings(await this.command('board-control',{organization:b.organization,project:b.project,action}));
-                this.notice=action==='start'?'Polling '+name+' every '+this.pollLabel(b)+' until stopped.':'Stopped '+name+'. Active issues will finish.';
+                this.notice=action==='start'?'Started '+name+' · '+this.pollLabel(b)+'.':'Stopped '+name+'. Active issues will finish.';
                 this.activity();
             } catch {this.problem='Could not '+action+' '+name+'. Refresh and check the board settings.';}
             finally {this.saving=false;this.cd.markForCheck();}
@@ -287,7 +288,11 @@ final class MonitorConsole {
             <div class="admin-line"><h2>Board selection</h2>
               <button class="action-btn" [disabled]="saving" (click)="scanNow()">Scan selected boards</button>
             </div>
-            <p>{{catalog.gitAuth}} · Start scans now and repeats after each batch until stopped. Select includes a board in manual scans. Stop lets active issues finish.</p>
+            <div class="hook-state" [class.armed]="catalog.webhook">
+              <strong>{{catalog.webhook?'Webhook receiver enabled':'Polling only'}}</strong>
+              <span>{{catalog.gitAuth}} · {{!catalog.webhook?'Signing key not configured':catalog.lastDelivery?'Last signed delivery '+deliveryTime():'Awaiting a signed GitHub delivery'}}</span>
+            </div>
+            <p>Start scans now, accepts matching webhooks when configured and repeats on the fallback interval. Stop cancels both and lets active issues finish. Select includes a board in manual scans.</p>
             <div class="board-add">
               <label>Board owner<input placeholder="Organization" [(ngModel)]="boardOwner"></label>
               <label>Board number<input type="number" min="1" step="1" [(ngModel)]="boardNumber"></label>

@@ -7,3 +7,5 @@ target/
 /logs/
 /factory.json
 /webroot/
+/factory.credentials.txt
+/factory.webhook.secret

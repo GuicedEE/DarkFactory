@@ -334,6 +334,9 @@ body { margin:0 }
 .factory .board-row { display:grid; grid-template-columns:minmax(0,1fr) 110px 90px 100px; gap:14px; align-items:center; padding:14px 0; border-top:1px solid var(--edge); overflow-wrap:anywhere }
 .factory .board-row .mode-tag { justify-self:start }
 .factory .board-row .on { color:var(--accent); font-weight:650 }
+.factory .hook-state { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; background:#fff5e1; color:#754710; border-radius:12px; margin-top:14px; padding:12px 16px; font-size:13px }
+.factory .hook-state.armed { background:#e8f6f0; color:#09644e }
+.factory .hook-state strong::before { content:""; display:inline-block; width:8px; height:8px; background:currentColor; border-radius:50%; margin-right:8px }
 .factory .feedback,.factory .request-copy { border-radius:12px; background:#e1f6ec; padding:16px; margin:14px 0; color:#145644 }
 .factory .feedback.bad { color:#952f26; background:#ffe6e1 }
 .factory .request-copy { background:#f3f8f6; white-space:pre-wrap; overflow-wrap:anywhere; max-height:420px; overflow:auto }

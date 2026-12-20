@@ -55,6 +55,7 @@ public final class MonitorRouter implements VertxRouterConfigurator<MonitorRoute
     }
 
     @Override public Router builder(Router router) {
+        IGuiceContext.get(GithubWebhook.class).install(router);
         if (!enabled()) {
             router.get("/api/monitor/*").handler(ctx -> ctx.response().setStatusCode(403).end());
             return router;

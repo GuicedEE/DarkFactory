@@ -22,7 +22,7 @@ public final class BoardPlans {
         this.history=history;
     }
 
-    public static final int DEFAULT_MINUTES=5;
+    public static final int DEFAULT_MINUTES=30;
     public record Board(Orchestrator team,boolean enabled,int revision,boolean polling,int minutes) {}
 
     private static String id(String org,int number) { return org.toLowerCase(Locale.ROOT)+"/"+number; }

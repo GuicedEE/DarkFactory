@@ -83,6 +83,21 @@ public final class Events {
 
     public synchronized Map<String,Long> nextPolls() { return Map.copyOf(due); }
 
+    // A delivery is a wake-up only. Re-read the board and all eligibility checks through reconcile.
+    public synchronized Uni<Void> webhook(String org,String node,String issue) {
+        if (closing || intervals.isEmpty()) return Uni.createFrom().voidItem();
+        return factory.webhookTargets(org,node,issue,Set.copyOf(intervals.keySet())).invoke(keys -> {
+            synchronized (this) {
+                if (closing) return;
+                for (String key:keys) if (intervals.containsKey(key)) {
+                    cancel(key);
+                    queued.add(key);
+                }
+                drain();
+            }
+        }).replaceWithVoid();
+    }
+
     public synchronized void startBoard(String organization,int project) {
         if (closing) throw new IllegalStateException("Factory is stopping");
         queued.add(Factory.key(organization,project));

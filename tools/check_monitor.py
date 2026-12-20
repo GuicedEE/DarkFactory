@@ -158,10 +158,10 @@ def check_admin(page):
         "tasks": [{"id": "a", "board": "Example #2", "title": "Example task", "issue": "Example/repo#1"}],
         "workers": [{"run": "a", "agent": "Builder", "role": "IMPLEMENTER", "model": "Example"}]}))
     settings = dict(github=True, teams=[], users=[dict(username="gedmarc", organizations=["*"], enabled=True)])
-    settings.update(defaultRunner="Codex", maxIssues=2, maxAgents=4, gitAuth="Test",
+    settings.update(webhook=True, defaultRunner="Codex", maxIssues=2, maxAgents=4, gitAuth="Test",
         models=[dict(id="Astra63", name="Astra", provider="ChatGPT", runners=["REST", "Codex"]),
                 dict(id="Sonnet55", name="Sonnet", provider="Claude", runners=["REST", "Freehand", "Claude"])],
-        template=dict(mode="MONITOR", label="dark-factory", concurrency=1, pollMinutes=5, harness="", repositories=[],
+        template=dict(mode="MONITOR", label="dark-factory", concurrency=1, pollMinutes=30, harness="", repositories=[],
             agents=[dict(name=role, role=role, model="Astra63", effort="Light", harness="", instructions="Test")
                     for role in ["IMPLEMENTER", "REVIEWER"]]))
     controls = []
@@ -219,14 +219,15 @@ def check_admin(page):
     click("Start Board 1")
     expect(page.get_by_role("button", name="Stop Board 1")).to_be_visible()
     expect(page.get_by_role("button", name="Start Board 1")).to_be_disabled()
-    expect(page.locator(".board-row").first).to_contain_text("Polling")
+    expect(page.locator(".board-row").first).to_contain_text("Listening")
+    expect(page.locator(".hook-state")).to_contain_text("Webhook receiver enabled")
     expect(page.get_by_role("button", name="Start Board 2")).to_be_disabled()
     assert controls == ["stop", "start"]
     click("Configure Board 1")
     page.set_viewport_size({"width": 375, "height": 800})
     page.locator(".exec-options select").first.select_option("RUN")
-    interval = page.get_by_label("Poll interval (minutes)")
-    expect(interval).to_have_value("5")
+    interval = page.get_by_label("Fallback interval (minutes)")
+    expect(interval).to_have_value("30")
     interval.fill("12")
     selects = page.locator(".agent-card").first.locator(".model-line select")
     selects.nth(0).select_option("Sonnet55")
