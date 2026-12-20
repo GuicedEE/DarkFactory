@@ -57,6 +57,10 @@ public final class Events {
     @VertxEventDefinition(value=REFRESH,options=@VertxEventOptions(localOnly=true))
     public void onRefresh(String source) { trigger(); }
 
+    public synchronized String status() {
+        return closing ? "Stopping" : active ? "Running" : "Idle";
+    }
+
     private synchronized void trigger() {
         if (closing) return;
         if (active) { pending = true; return; }
@@ -69,7 +73,7 @@ public final class Events {
 
     private synchronized void finished() {
         active = false;
-        if (closing) lifecycle.complete(null);
+        if (closing && lifecycle!=null) lifecycle.complete(null);
         else if (pending) {
             pending = false;
             trigger();

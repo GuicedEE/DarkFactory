@@ -48,6 +48,16 @@ public final class Api {
             headers.put("anthropic-version","2023-06-01");
             headers.put("x-api-key",bearer);
         } else if (bearer != null) headers.put("Authorization","Bearer "+bearer);
+        if (method==HttpMethod.GET && url.startsWith("https://api.github.com/") && url.contains("per_page=")
+                && (token==null || token.isBlank()) && GithubRequests.enabled()) {
+            return Uni.createFrom().item(() -> {
+                try {
+                    String payload=GithubRequests.pages(url.substring("https://api.github.com/".length()));
+                    call.capture(payload,null,200);
+                    return new Reply(payload,null,200);
+                } catch (Exception error) { throw new IllegalStateException("Board read failed",error); }
+            }).runSubscriptionOn(java.util.concurrent.ForkJoinPool.commonPool());
+        }
         return client.send(url,method,body,headers).onFailure().invoke(failure -> {
             if (failure instanceof com.guicedee.rest.client.RestClientException error) {
                 call.capture(withoutKey(error.getResponseBody(),bearer),null,error.isTransportError() ? null : error.getStatusCode());

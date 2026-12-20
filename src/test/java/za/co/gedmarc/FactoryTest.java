@@ -95,6 +95,33 @@ class FactoryTest {
             var cookie=login.getHeader("set-cookie").split(";")[0];
             var history=client.getAbs(url+"history").putHeader("Sec-Fetch-Site","same-origin").putHeader("Cookie",cookie);
             assertEquals("owner",history.send().toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).getHeader("X-Monitor-Role"));
+            var settings=client.getAbs(url+"admin/settings").putHeader("Sec-Fetch-Site","same-origin");
+            assertEquals(403,settings.send().toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).statusCode());
+            var admin=settings.putHeader("Cookie",cookie).send().toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
+            assertEquals(200,admin.statusCode());
+            assertFalse(admin.bodyAsString().contains("passwordHash"));
+            var change=new JsonObject().put("username","new-user").put("password",UUID.randomUUID().toString())
+                .put("create",true).put("organizations",new JsonArray().add("Example"));
+            var edit=client.postAbs(url+"admin/users").putHeader("Sec-Fetch-Site","same-origin").putHeader("X-Factory-Admin","1");
+            assertEquals(403,edit.sendJsonObject(change).toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).statusCode());
+            edit.putHeader("Cookie",cookie);
+            var saved=edit.sendJsonObject(change).toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
+            assertEquals(200,saved.statusCode());
+            assertFalse(saved.bodyAsString().contains("passwordHash"));
+            var savedUsers=new JsonObject(Files.readString(file)).getJsonObject("users");
+            String firstHash=savedUsers.getJsonObject("new-user").getString("passwordHash");
+            assertNotEquals(change.getString("password"),firstHash);
+            change.put("create",false).put("password",UUID.randomUUID().toString()).put("organizations",new JsonArray().add("Second"));
+            assertEquals(200,edit.sendJsonObject(change).toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).statusCode());
+            var updated=new JsonObject(Files.readString(file)).getJsonObject("users").getJsonObject("new-user");
+            assertNotEquals(firstHash,updated.getString("passwordHash"));
+            assertEquals("Second",updated.getJsonArray("organizations").getString(0));
+            var pulse=client.getAbs(url+"activity").putHeader("Sec-Fetch-Site","same-origin");
+            var publicData=pulse.send().toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).bodyAsJsonObject();
+            assertFalse(publicData.containsKey("tasks"));
+            for (Object e:publicData.getJsonArray("recent")) assertEquals(Set.of("state","ts"),((JsonObject)e).fieldNames());
+            assertTrue(pulse.putHeader("Cookie",cookie).send().toCompletionStage().toCompletableFuture()
+                .get(5,TimeUnit.SECONDS).bodyAsJsonObject().containsKey("tasks"));
             var logout=client.postAbs(url+"logout").putHeader("Sec-Fetch-Site","same-origin").putHeader("Cookie",cookie)
                 .send().toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
             assertEquals(200,logout.statusCode());
@@ -109,6 +136,9 @@ class FactoryTest {
             assertEquals("member",restricted.getHeader("X-Monitor-Role"));
             assertEquals("reader",restricted.getHeader("X-Monitor-User"));
             assertTrue(restricted.bodyAsJsonObject().getJsonArray("calls").isEmpty());
+            var limitedCookie=member.getHeader("set-cookie").split(";")[0];
+            assertEquals(403,settings.putHeader("Cookie",limitedCookie).send().toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).statusCode());
+            assertEquals(403,edit.putHeader("Cookie",limitedCookie).sendJsonObject(change).toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).statusCode());
             users.getJsonObject("reader").put("organizations",new JsonArray());
             Files.writeString(file,config.encode());
             assertEquals("guest",limited.send().toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).getHeader("X-Monitor-Role"));
@@ -116,6 +146,38 @@ class FactoryTest {
             client.close();
             System.clearProperty("FACTORY_USERS_FILE");
         }
+    }
+
+    @Test void requestsCreateIssuesAndBoards() throws Exception {
+        var calls=new ArrayList<List<String>>();
+        za.co.gedmarc.client.GithubRequests.Command fake=(body,args)->{
+            calls.add(List.of(args));
+            if (args[0].equals("api")) assertEquals("Scope",body.getString("body"));
+            return new JsonObject().put("number",17).encode();
+        };
+        var draft=new JsonObject().put("title","Example").put("body","Scope").put("kind","issue")
+            .put("target","Other/Repo").put("board","Example/42");
+        var issue=za.co.gedmarc.client.GithubRequests.submit(draft,fake);
+        assertEquals("https://github.com/Other/Repo/issues/17",issue.getString("url"));
+        assertEquals("repos/Other/Repo/issues",calls.getFirst().get(1));
+        assertTrue(calls.getLast().contains("item-add"));
+        var project=za.co.gedmarc.client.GithubRequests.submit(draft.put("kind","project").put("target","Example"),fake);
+        assertEquals("https://github.com/orgs/Example/projects/17",project.getString("url"));
+        assertTrue(calls.getLast().contains("--readme=Scope"));
+        assertThrows(IllegalArgumentException.class,()->za.co.gedmarc.client.GithubRequests.submit(draft.put("target","../bad"),fake));
+    }
+
+    @Test void boardSelection() throws Exception {
+        Assumptions.assumeTrue(Main.launch!=null);
+        var factory=IGuiceContext.get(Factory.class);
+        String org="Test-"+UUID.randomUUID().toString().substring(0,8);
+        factory.select(org,8,true).await().atMost(java.time.Duration.ofSeconds(5));
+        var selected=factory.selected().await().atMost(java.time.Duration.ofSeconds(5));
+        var extra=selected.stream().filter(t->t.organization().equalsIgnoreCase(org)).findFirst().orElseThrow();
+        assertEquals(Config.Mode.MONITOR,extra.mode());
+        assertFalse(extra.updateGitHub());
+        factory.select(org,8,false).await().atMost(java.time.Duration.ofSeconds(5));
+        assertFalse(factory.selected().await().atMost(java.time.Duration.ofSeconds(5)).contains(extra));
     }
 
     @Test void monitorResourcesAreDiscoveredWithoutScanning() throws Exception {

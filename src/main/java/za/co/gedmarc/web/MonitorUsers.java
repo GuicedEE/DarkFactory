@@ -18,6 +18,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.Base64;
 import java.util.Locale;
+import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
@@ -30,6 +31,7 @@ public final class MonitorUsers implements AuthenticationProvider {
     record Access(String username, Set<String> organizations) {
         static final Access GUEST=new Access("",Set.of());
         boolean owner() { return organizations.contains("*"); }
+        boolean administrator() { return owner() && username.equals("gedmarc"); }
         String role() { return owner() ? "owner" : username.isEmpty() ? "guest" : "member"; }
     }
 
@@ -43,10 +45,13 @@ public final class MonitorUsers implements AuthenticationProvider {
         sessions=LocalSessionStore.create(vertx);
     }
 
-    private static Account read(String username) throws Exception {
-        var file=Path.of(Environment.getSystemPropertyOrEnvironment("FACTORY_USERS_FILE",
+    private static Path file() {
+        return Path.of(Environment.getSystemPropertyOrEnvironment("FACTORY_USERS_FILE",
             Path.of(System.getProperty("user.home"),".darkfactory","users.json").toString()));
-        var users=new JsonObject(Files.readString(file)).getJsonObject("users");
+    }
+
+    private static Account read(String username) throws Exception {
+        var users=new JsonObject(Files.readString(file())).getJsonObject("users");
         var entry=users.getJsonObject(username);
         if (entry==null) throw new SecurityException();
         var organizations=new TreeSet<String>();
@@ -60,6 +65,58 @@ public final class MonitorUsers implements AuthenticationProvider {
         var revision=Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256")
             .digest(entry.encode().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         return new Account(new Access(username,Set.copyOf(organizations)),hash,revision);
+    }
+
+    Future<JsonArray> accounts(JsonObject change) {
+        return vertx.executeBlocking(() -> edit(change),false);
+    }
+
+    private synchronized JsonArray edit(JsonObject change) throws Exception {
+        var path=file().toAbsolutePath();
+        var config=new JsonObject(Files.readString(path));
+        var users=config.getJsonObject("users");
+        if (change!=null) {
+            var name=change.getString("username","");
+            if (!name.matches("[A-Za-z0-9_.-]{1,64}")) throw new IllegalArgumentException();
+            var existing=users.getJsonObject(name);
+            boolean create=change.getBoolean("create",false);
+            if (create!=(existing==null)) throw new IllegalArgumentException();
+            var entry=create ? new JsonObject() : existing;
+            var orgs=new TreeSet<String>(String.CASE_INSENSITIVE_ORDER);
+            for (Object raw:change.getJsonArray("organizations")) {
+                if (!(raw instanceof String org) || !org.matches("[A-Za-z0-9-]{1,39}")) throw new IllegalArgumentException();
+                orgs.add(org);
+            }
+            if (name.equals("gedmarc")) {
+                if (create) throw new IllegalArgumentException();
+                orgs.clear();
+                orgs.add("*");
+            }
+            entry.put("organizations",new JsonArray(List.copyOf(orgs)));
+            var password=change.getString("password","");
+            if (create || !password.isEmpty()) {
+                if (password.codePointCount(0,password.length())<15 || password.codePointCount(0,password.length())>128)
+                    throw new IllegalArgumentException();
+                var salt=new byte[16];
+                new java.security.SecureRandom().nextBytes(salt);
+                var spec=new PBEKeySpec(password.toCharArray(),salt,600000,256);
+                try {
+                    var hash=SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
+                    entry.put("passwordHash",Base64.getEncoder().encodeToString(salt)+":"+Base64.getEncoder().encodeToString(hash));
+                } finally { spec.clearPassword(); }
+            }
+            users.put(name,entry);
+            var tmp=Files.createTempFile(path.getParent(),".accounts-",".tmp");
+            Files.writeString(tmp,config.encodePrettily());
+            Files.move(tmp,path,java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+        var result=new JsonArray();
+        for (var name:users.fieldNames()) {
+            var entry=users.getJsonObject(name);
+            result.add(new JsonObject().put("username",name).put("organizations",entry.getJsonArray("organizations",new JsonArray()))
+                .put("enabled",entry.getString("passwordHash")!=null));
+        }
+        return result;
     }
 
     // Recheck on every authenticated request. Changing a user's password or grants ends their session.

@@ -178,6 +178,18 @@ Use `localhost` for local kit previews. The linked Font Awesome service returned
 
 Start the application without `--once` and open the configured HTTP port. The dashboard reads `GET /api/monitor/history` on load and on Refresh. This does not trigger a reconciliation. History access defaults to HTTP 403. For local use set `FACTORY_MONITOR_ENABLED=true` and bind to `127.0.0.1`. The API checks for a same-origin loopback browser request. Keep this installation off forwarding proxies and public hosts.
 
+#### Live activity and administration
+
+Live activity refreshes every ten seconds, separately from the historical date filters. The counters represent board scans, active issue jobs and model workers on this process. The chart includes the current hour and 23 preceding hours. The expanded feed shows up to 50 recent events and calls from PostgreSQL. Guest and member responses contain only timestamps and states for these events. Administrator responses also include active issue titles, board identifiers, agents and models.
+
+Only the signed-in `gedmarc` account with the wildcard grant can open **Administration**. Other accounts with full repository access cannot use the administration endpoints.
+
+- **Users** creates accounts, resets passwords and edits private organization grants. Choose the repository owners, then save. Leave the password blank to keep it when editing. Saving changes replaces the local file atomically. The dashboard never returns password hashes. Keep a terminal available to bootstrap the first administrator.
+- **Project boards** selects or pauses boards. Selection persists in `factory_board_selection` across restarts. An unconfigured board uses monitor mode with the first configured team's label. It cannot dispatch edits. Configure a RUN team with scoped files, tests, workspaces and GitHub write access to enable delivery. Pausing prevents new jobs and lets active work finish. **Scan selected boards** requests one reconciliation using the same queue as console refresh. It may start real work for configured RUN boards.
+- **Requests** accepts a target, title and Markdown request. Review the destination before confirming creation on GitHub. An issue can be attached to a board. A project receives the request as its README. If the second operation fails, the result links to the created object and reports the incomplete step. New boards can be selected by owner and number before the next import. Creating an issue does not authorize delivery or populate the local archive.
+
+GitHub submissions require `FACTORY_GH_CLI=true` and an authenticated `gh` executable on the service account's PATH. Leave this off on installations that should not publish requests. When enabled, the CLI account also handles paginated GitHub reads if the configured token is absent. Existing execution writes continue to use the configured GitHub token. The review button does not send data to GitHub until the administrator confirms.
+
 #### Monitor accounts
 
 Guests see every archived public repository. A signed-in member also sees private repositories whose owner is in their `organizations` list. Matching uses the first component of `owner/repository`, ignoring case. A grant for a project board's organization never grants other owners' repositories. Issues without a visible project appear in **Other repositories** without disclosing private board metadata. Only full-access users can see private boards, cross-repository timeline links and runtime logs.

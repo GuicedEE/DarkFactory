@@ -72,6 +72,7 @@ public final class MonitorRouter implements VertxRouterConfigurator<MonitorRoute
         }).handler(users::resolve);
         boolean archive = Boolean.parseBoolean(Environment.getSystemPropertyOrEnvironment("FACTORY_GITHUB_HISTORY","false"));
         if (archive) GithubArchive.install(router);
+        IGuiceContext.get(MonitorAdmin.class).install(router,sessions);
         router.get("/api/monitor/history").handler(ctx -> {
             var response = ctx.response().putHeader("Cache-Control","no-store");
             if (!enabled()) {

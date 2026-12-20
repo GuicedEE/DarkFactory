@@ -144,6 +144,71 @@ def check(page):
     assert page.evaluate("document.body.scrollWidth") == 375
 
 
+def check_admin(page):
+    page.clock.set_fixed_time(NOW)
+    page.set_default_timeout(5000)
+    page.route(URL + "/api/monitor/**", fixture)
+    page.route(URL + "/api/monitor/history", lambda r: r.fulfill(
+        json={"events": [], "calls": []}, headers={"X-GitHub-History": "enabled",
+            "X-Monitor-Role": "owner", "X-Monitor-User": "gedmarc"}))
+    page.route(URL + "/api/monitor/activity", lambda r: r.fulfill(json={
+        "admin": True, "scans": 1, "issues": 1, "agents": 1, "state": "Running",
+        "recent": [{"state": "STARTED", "ts": NOW, "organization": "Example", "project": 1}],
+        "hours": [1, 2, 3, 4, 0, 1] * 4,
+        "tasks": [{"id": "a", "board": "Example #1", "title": "Example task", "issue": "Example/repo#1"}],
+        "workers": [{"run": "a", "agent": "Builder", "role": "IMPLEMENTER", "model": "Example"}]}))
+    settings = dict(github=True, teams=[], users=[dict(username="gedmarc", organizations=["*"], enabled=True)])
+    requests = []
+
+    def control(route):
+        action = route.request.url.split("/")[-1]
+        if action != "settings":
+            assert route.request.headers["x-factory-admin"] == "1"
+            data = route.request.post_data_json
+            if action == "users":
+                assert data["organizations"] == ["Example"]
+                settings["users"].append(dict(username=data["username"], organizations=data["organizations"], enabled=True))
+            elif action == "boards":
+                settings["teams"] = [dict(data, mode="MONITOR")]
+            elif action == "requests":
+                requests.append(data)
+                route.fulfill(json={"url": "https://github.com/Example/repo/issues/4"})
+                return
+        route.fulfill(json=settings)
+
+    page.route(URL + "/api/monitor/admin/**", control)
+    page.goto(URL, wait_until="domcontentloaded")
+
+    def click(name):
+        page.get_by_role("button", name=name, exact=True).click()
+
+    click("View activity")
+    expect(page.locator(".live-feed")).to_contain_text("Builder")
+    click("Hide activity")
+    click("Administration")
+    page.get_by_label("Username", exact=True).fill("reader")
+    page.get_by_label("Password", exact=True).fill("synthetic-test-only")
+    page.get_by_label("Example", exact=True).check()
+    click("Create account")
+    expect(page.locator(".feedback")).to_contain_text("Saved reader")
+    click("Project boards")
+    click("Select Board 1")
+    expect(page.get_by_role("button", name="Pause Board 1")).to_be_visible()
+    click("Requests")
+    page.get_by_label("Repository", exact=True).fill("Example/repo")
+    page.get_by_label("Title", exact=True).fill("Example request")
+    page.locator("textarea").fill("Acceptance criteria")
+    click("Review request")
+    assert not requests
+    click("Create on GitHub")
+    expect(page.locator(".feedback")).to_contain_text("Open on GitHub")
+    assert len(requests) == 1 and requests[0]["confirmed"]
+    page.set_viewport_size({"width": 375, "height": 800})
+    for tab in ["Users", "Project boards", "Requests"]:
+        click(tab)
+        assert page.evaluate("document.body.scrollWidth") == 375, tab
+
+
 def check_login(page):
     page.clock.set_fixed_time(NOW)
     page.route(URL + "/api/monitor/**", fixture)
@@ -154,6 +219,7 @@ def check_login(page):
     page.get_by_role("button", name="Sign in").click()
     username = page.get_by_label("Username", exact=True)
     password = page.get_by_label("Password")
+    expect(page.get_by_role("button", name="Administration")).to_have_count(0)
     expect(username).to_have_value("")
     expect(password).to_have_attribute("type", "password")
     username.fill("gedmarc")
@@ -224,6 +290,7 @@ if __name__ == "__main__":
         browser = pw.chromium.launch(channel="msedge")
         try:
             check(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))
+            check_admin(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))
             check_login(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))
             check_owners(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))
             check_estimates(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))

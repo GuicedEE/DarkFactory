@@ -22,6 +22,9 @@ public record History(@com.google.inject.name.Named("factory-history") SqlClient
 
     public Uni<Void> initialize() {
         return Uni.createFrom().completionStage(() -> pool.query("""
+            CREATE TABLE IF NOT EXISTS factory_board_selection (
+                organization text NOT NULL, project integer NOT NULL, enabled boolean NOT NULL,
+                PRIMARY KEY(organization,project));
             CREATE TABLE IF NOT EXISTS factory_history (
                 event_id uuid primary key default gen_random_uuid(),
                 recorded_at timestamptz not null default clock_timestamp(),

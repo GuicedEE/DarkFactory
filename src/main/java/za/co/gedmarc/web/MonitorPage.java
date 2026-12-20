@@ -32,6 +32,8 @@ public class MonitorPage extends DivSimple<MonitorPage> {
         var header = box("mast").setTag("header");
         header.add(box("brand").add(new WaIcon<>("industry")).add(text("wordmark","Dark Factory")));
         header.add(text("stamp","{{updated ? 'Updated ' + updated : 'Read-only monitor'}}"));
+        header.add(new NgIf<>("administrator").add(new WaButton<>("{{panel ? 'Dashboard' : 'Administration'}}")
+            .setPrefix(new WaIcon<>("sliders")).addAttribute("(click)","manage(panel ? '' : 'Users')")));
         header.add(new WaButton<>("Refresh").setPrefix(new WaIcon<>("arrows-rotate"))
             .addAttribute("(click)","refresh()").addAttribute("[disabled]","busy"));
         header.add(new NgIf<>("!signedIn").add(new WaButton<>("Sign in").setPrefix(new WaIcon<>("user-lock"))
@@ -54,14 +56,16 @@ public class MonitorPage extends DivSimple<MonitorPage> {
         add(new NgIf<>("signedIn && loginError").add(text("notice","{{loginError}}").addAttribute("role","alert")));
         var main = box("workspace").setTag("main");
         main.add(text("eyebrow","OPERATIONS   /   {{signedIn ? account + (owner ? ' · ALL ORGANIZATIONS' : ' · MEMBER') : 'GUEST · PUBLIC REPOSITORIES'}}"));
-        main.add(text("heading","Factory overview").setTag("h1"));
-        main.add(text("sub","{{archive ? 'GitHub archive · Current states · Activity in local time' : 'Latest 500 events and 500 calls across all projects · Local time'}}"));
+        main.add(text("heading","{{panel ? 'Administration' : 'Factory overview'}}").setTag("h1"));
+        main.add(text("live-panel",MonitorConsole.LIVE));
+        main.add(new NgIf<>("administrator && panel").add(text("administration",MonitorConsole.ADMIN)));
+        main.add(new NgIf<>("!panel").add(text("sub","{{archive ? 'GitHub archive · Current states · Activity in local time' : 'Latest 500 events and 500 calls across all projects · Local time'}}")));
         main.add(new NgIf<>("busy").add(box("notice").add(new WaSpinner<>()).add(text("label","Loading history…")).addAttribute("role","status")));
         main.add(new NgIf<>("error").add(text("notice","{{error}} {{updated ? 'Showing the previous snapshot.' : ''}}").addAttribute("role","alert")));
         var metric = new WaCard<>().addClass("metric");
         metric.add(box("caption").add(new WaIcon<>().addAttribute("[name]","m.icon")).add(text("label","{{m.label}}")));
         metric.add(text("value","{{m.value}}")).add(text("sub","{{m.hint}}"));
-        var content = new NgIf<>("updated");
+        var content = new NgIf<>("updated && !panel");
         var layout = box("monitor-layout");
         var dashboard = box("dashboard");
         layout.add(toolbar()).add(dashboard);
