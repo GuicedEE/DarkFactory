@@ -21,7 +21,7 @@ final class MonitorConsole {
         draft:any={kind:'issue',title:'',body:'',target:'',board:''};
         previewing=false;
         receipt:any;
-        get administrator(){return (this.owner || this.remote) && this.account==='gedmarc';}
+        administrator=false;
         get targets(){return [...new Set<string>(this.projects.map(r=>r.repository))].sort();}
         get grants(){return [...new Set<string>([...this.organizations,...this.editor.organizations])].filter(o=>o!=='*').sort();}
         """;
@@ -256,7 +256,7 @@ final class MonitorConsole {
                   (click)="editAccount(u); secret.value=''">
                   <span>{{u.username.slice(0,2).toUpperCase()}}</span>
                   <div><strong>{{u.username}}</strong>
-                    <small>{{!u.enabled?'Disabled':u.username==='gedmarc'?'Administrator':u.organizations.includes('*')?'Full access':u.organizations.join(' · ') || 'Public only'}}</small>
+                    <small>{{!u.enabled?'Disabled':u.administrator?'Administrator':u.organizations.includes('*')?'Full access':u.organizations.join(' · ') || 'Public only'}}</small>
                   </div>
                 </button>
               }
@@ -269,7 +269,7 @@ final class MonitorConsole {
                   autocomplete="new-password" [placeholder]="editor.create?'15–128 characters':'Leave blank to keep current'"></label>
               </div>
               <h3>Private repository access</h3>
-              @if(!editor.create && editor.username==='gedmarc'){
+              @if(!editor.create && editor.administrator){
                 <p>Administrator · All organizations and factory controls</p>
               } @else {
                 <p>Public repositories are visible to everyone. Select the repository owners this account can access privately.</p>

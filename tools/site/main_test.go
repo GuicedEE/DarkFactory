@@ -52,8 +52,9 @@ func TestSignedInbox(t *testing.T) {
 	}
 }
 func TestSessionRestrictions(t *testing.T) {
+	loginName = "operator"
 	login = []byte("synthetic-test-password")
-	req := httptest.NewRequest("POST", "/api/monitor/login", bytes.NewBufferString(`{"username":"gedmarc","password":"synthetic-test-password"}`))
+	req := httptest.NewRequest("POST", "/api/monitor/login", bytes.NewBufferString(`{"username":"operator","password":"synthetic-test-password"}`))
 	req.Header.Set("Origin", site)
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	w := httptest.NewRecorder()
@@ -62,6 +63,14 @@ func TestSessionRestrictions(t *testing.T) {
 		t.Fatal("login failed")
 	}
 	cookie := w.Result().Cookies()[0]
+	history := httptest.NewRequest("GET", "/api/monitor/history", nil)
+	history.Header.Set("Sec-Fetch-Site", "same-origin")
+	history.AddCookie(cookie)
+	result := httptest.NewRecorder()
+	monitor(result, history)
+	if result.Header().Get("X-Monitor-User") != loginName || result.Header().Get("X-Board-Admin") != "enabled" {
+		t.Fatal("configured login did not receive board access")
+	}
 	if !cookie.Secure || !cookie.HttpOnly {
 		t.Fatal("cookie flags")
 	}

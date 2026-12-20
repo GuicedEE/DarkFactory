@@ -174,7 +174,7 @@ def check_hosted(page):
     page.route(URL + "/api/monitor/**", fixture)
     page.route(URL + "/api/monitor/history", lambda r: r.fulfill(
         json={"events": [], "calls": []}, headers={"X-GitHub-History": "enabled",
-            "X-Monitor-Role": "member", "X-Monitor-User": "gedmarc", "X-Board-Admin": "enabled"}))
+            "X-Monitor-Role": "member", "X-Monitor-User": "hosted-admin", "X-Board-Admin": "enabled"}))
     row = dict(organization="Example", project=1, title="Board 1", mode="MONITOR",
         revision=0, minutes=30, concurrency=1, enabled=False, polling=False, label="ready",
         agents=[dict(name="Builder", role="IMPLEMENTER", effort="Light", model="Astra63",
@@ -218,14 +218,14 @@ def check_admin(page):
     page.route(URL + "/api/monitor/**", fixture)
     page.route(URL + "/api/monitor/history", lambda r: r.fulfill(
         json={"events": [], "calls": []}, headers={"X-GitHub-History": "enabled",
-            "X-Monitor-Role": "owner", "X-Monitor-User": "gedmarc"}))
+            "X-Monitor-Role": "owner", "X-Monitor-User": "operator", "X-Monitor-Admin": "enabled"}))
     page.route(URL + "/api/monitor/activity", lambda r: r.fulfill(json={
         "admin": True, "scans": 1, "issues": 1, "agents": 1, "state": "Running",
         "recent": [{"state": "STARTED", "ts": NOW, "organization": "Example", "project": 1}],
         "hours": [1, 2, 3, 4, 0, 1] * 4,
         "tasks": [{"id": "a", "board": "Example #2", "title": "Example task", "issue": "Example/repo#1"}],
         "workers": [{"run": "a", "agent": "Builder", "role": "IMPLEMENTER", "model": "Example"}]}))
-    settings = dict(github=True, teams=[], users=[dict(username="gedmarc", organizations=["*"], enabled=True)])
+    settings = dict(github=True, teams=[], users=[dict(username="operator", organizations=["*"], enabled=True, administrator=True)])
     settings.update(webhook=True, defaultRunner="Codex", maxIssues=2, maxAgents=4, gitAuth="Test",
         models=[dict(id="Astra63", name="Astra", provider="ChatGPT", runners=["REST", "Codex"]),
                 dict(id="Sonnet55", name="Sonnet", provider="Claude", runners=["REST", "Freehand", "Claude"])],
@@ -369,6 +369,14 @@ def check_login(page):
     expect(page.get_by_role("alert")).to_be_visible()
     expect(password).to_have_value("")
     expect(page.get_by_role("button", name="Calls")).to_have_count(0)
+
+    # Full repository visibility alone must not display administration.
+    page.route(URL + "/api/monitor/history", lambda route: route.fulfill(
+        json={"events": [], "calls": []}, headers={"X-GitHub-History": "enabled",
+            "X-Monitor-Role": "owner", "X-Monitor-User": "gedmarc"}))
+    page.reload()
+    expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+    expect(page.get_by_role("button", name="Administration")).to_have_count(0)
 
 
 def check_owners(page):

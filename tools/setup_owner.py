@@ -22,27 +22,33 @@ def save(path, config):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("username", nargs="?", default="gedmarc")
+    parser.add_argument("username")
     parser.add_argument("--organizations", nargs="*", help="Replace grants. Use '*' for full access.")
     parser.add_argument("--password", action="store_true", help="Prompt to replace an existing password")
-    parser.add_argument("--init", action="store_true", help="Create an inactive gedmarc entry")
+    parser.add_argument("--init", action="store_true", help="Create an inactive administrator entry")
+    parser.add_argument("--administrator", action=argparse.BooleanOptionalAction,
+                        help="Grant or revoke administrator access. Granting requires '*' access.")
     args = parser.parse_args()
     path = Path(os.environ.get("FACTORY_USERS_FILE", Path.home() / ".darkfactory" / "users.json"))
+    if not re.fullmatch("[a-zA-Z0-9_.-]{1,64}", args.username):
+        sys.exit("Invalid username.")
     if args.init:
         if path.exists():
             sys.exit("User file already exists.")
-        save(path, {"users": {"gedmarc": {"passwordHash": None, "organizations": ["*"]}}})
+        save(path, {"users": {args.username: {"administrator": True, "passwordHash": None, "organizations": ["*"]}}})
         print("Created", path)
         return
     config = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"users": {}}
-    if not re.fullmatch("[a-zA-Z0-9_.-]{1,64}", args.username):
-        sys.exit("Invalid username.")
     entry = config["users"].setdefault(args.username, {
-        "organizations": ["*"] if args.username == "gedmarc" else []})
+        "organizations": []})
     if args.organizations is not None:
         if any(not re.fullmatch(r"[a-zA-Z0-9-]+|\*", name) for name in args.organizations):
             sys.exit("Use repository owners without the slash or repository name.")
         entry["organizations"] = args.organizations
+    if args.administrator is not None:
+        entry["administrator"] = args.administrator
+    if entry.get("administrator") and "*" not in entry["organizations"]:
+        sys.exit("An administrator requires full access. Use --organizations '*' or --no-administrator.")
     if args.password or not entry.get("passwordHash"):
         if not sys.stdin.isatty():
             sys.exit("Run this in an interactive terminal.")
@@ -52,8 +58,8 @@ def main():
         salt = secrets.token_bytes(16)
         digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 600000)
         entry["passwordHash"] = ":".join(base64.b64encode(x).decode() for x in (salt, digest))
-    elif args.organizations is None:
-        sys.exit("Account exists. Use --password or --organizations to update it.")
+    elif args.organizations is None and args.administrator is None:
+        sys.exit("Account exists. Use --password, --administrator or --organizations to update it.")
     save(path, config)
     print("Updated", args.username, "in", path)
 

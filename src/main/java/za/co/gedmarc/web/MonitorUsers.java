@@ -28,10 +28,9 @@ import javax.crypto.spec.PBEKeySpec;
 /** Local monitor accounts. Only the server-side file determines repository access. */
 @Singleton
 public final class MonitorUsers implements AuthenticationProvider {
-    record Access(String username, Set<String> organizations) {
-        static final Access GUEST=new Access("",Set.of());
+    record Access(String username, Set<String> organizations, boolean administrator) {
+        static final Access GUEST=new Access("",Set.of(),false);
         boolean owner() { return organizations.contains("*"); }
-        boolean administrator() { return owner() && username.equals("gedmarc"); }
         String role() { return owner() ? "owner" : username.isEmpty() ? "guest" : "member"; }
     }
 
@@ -50,6 +49,12 @@ public final class MonitorUsers implements AuthenticationProvider {
             Path.of(System.getProperty("user.home"),".darkfactory","users.json").toString()));
     }
 
+    // Only the account file can grant administration. A wildcard alone grants read access.
+    private static boolean isAdministrator(JsonObject entry) {
+        return Boolean.TRUE.equals(entry.getValue("administrator"))
+            && entry.getJsonArray("organizations",new JsonArray()).contains("*");
+    }
+
     private static Account read(String username) throws Exception {
         var users=new JsonObject(Files.readString(file())).getJsonObject("users");
         var entry=users.getJsonObject(username);
@@ -64,7 +69,7 @@ public final class MonitorUsers implements AuthenticationProvider {
         if (hash==null || hash.isBlank()) throw new SecurityException();
         var revision=Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256")
             .digest(entry.encode().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-        return new Account(new Access(username,Set.copyOf(organizations)),hash,revision);
+        return new Account(new Access(username,Set.copyOf(organizations),isAdministrator(entry)),hash,revision);
     }
 
     Future<JsonArray> accounts(JsonObject change) {
@@ -84,11 +89,11 @@ public final class MonitorUsers implements AuthenticationProvider {
             var entry=create ? new JsonObject() : existing;
             var orgs=new TreeSet<String>(String.CASE_INSENSITIVE_ORDER);
             for (Object raw:change.getJsonArray("organizations")) {
+                if ("*".equals(raw) && isAdministrator(entry)) continue;
                 if (!(raw instanceof String org) || !org.matches("[A-Za-z0-9-]{1,39}")) throw new IllegalArgumentException();
                 orgs.add(org);
             }
-            if (name.equals("gedmarc")) {
-                if (create) throw new IllegalArgumentException();
+            if (isAdministrator(entry)) {
                 orgs.clear();
                 orgs.add("*");
             }
@@ -114,7 +119,7 @@ public final class MonitorUsers implements AuthenticationProvider {
         for (var name:users.fieldNames()) {
             var entry=users.getJsonObject(name);
             result.add(new JsonObject().put("username",name).put("organizations",entry.getJsonArray("organizations",new JsonArray()))
-                .put("enabled",entry.getString("passwordHash")!=null));
+                .put("administrator",isAdministrator(entry)).put("enabled",entry.getString("passwordHash")!=null));
         }
         return result;
     }

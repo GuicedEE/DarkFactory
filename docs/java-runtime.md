@@ -182,7 +182,7 @@ Start the application without `--once` and open the configured HTTP port. The da
 
 Live activity refreshes every ten seconds, separately from the historical date filters. The counters represent board scans, active issue jobs and model workers on this process. The chart includes the current hour and 23 preceding hours. The expanded feed shows up to 50 recent events and calls from PostgreSQL. Guest and member responses contain only timestamps and states for these events. Administrator responses also include active issue titles, board identifiers, agents and models.
 
-Only the signed-in `gedmarc` account with the wildcard grant can open **Administration**. Other accounts with full repository access cannot use the administration endpoints.
+Local **Administration** requires both `"administrator": true` and a wildcard organization grant in the server account file. The dashboard cannot grant this permission. Other accounts with full repository access cannot use the administration endpoints.
 
 - **Users** creates accounts, resets passwords and edits private organization grants. Choose the repository owners, then save. Leave the password blank to keep it when editing. Saving changes replaces the local file atomically. The dashboard never returns password hashes. Keep a terminal available to bootstrap the first administrator.
 - **Project boards** stores selection and polling in `factory_board_selection` across restarts. **Select** includes a board in full scans. **Start** selects it, queues an immediate scan and repeats until **Stop**, even if you close the browser. Existing selected boards keep polling off until started. **Stop** cancels the timer and queued scans, deselects the board and prevents waiting issues from starting. Active issues finish, including any approved push. The board can show **Finishing** during this time.
@@ -194,7 +194,7 @@ GitHub submissions require `FACTORY_GH_CLI=true` and an authenticated `gh` execu
 
 #### Configuring a board
 
-Sign in as `gedmarc` and open **Administration → Project boards → Configure**. The administrator can specify executable commands, so restrict this account to the trusted operator of the factory host.
+Sign in as a configured administrator and open **Administration → Project boards → Configure**. The administrator can specify executable commands, so restrict this account to the trusted operator of the factory host.
 
 1. Choose **Monitor only** or **Run scoped issues**, a required issue label, concurrency and a default runner. Global limits still apply. In **Agents**, choose one implementer, at least one reviewer and any advisors. Set each agent's instructions, model, effort and optional runner override. REST overrides an inherited CLI runner. Switching providers may require a different runner.
 2. In **Workspaces**, add repositories owned by the board organization. Supply an existing checkout on the factory host. Enter the test executable and each argument on separate lines, then a timeout in seconds. Assign each issue number its own list of relative files, one per line. RUN requires a scoped issue and tests. Avoid overlapping paths across issues and boards.
@@ -213,7 +213,7 @@ The optional [native site service](../tools/site/README.md) keeps the execution 
 
 #### Hosted board administration
 
-Set `FACTORY_SITE_BOARDS=true` on the execution host to enable the [hosted board controls](../tools/site/README.md#board-administration). This uses the existing site access key and a separate HTTPS synchronization endpoint. The hosted Angular dashboard shows **Administration** to gedmarc after login. The site waits for the execution host to confirm each save, start or stop. Use **Refresh boards** after a timeout. An offline host cannot accept changes.
+Set `FACTORY_SITE_BOARDS=true` on the execution host to enable the [hosted board controls](../tools/site/README.md#board-administration). This uses the existing site access key and a separate HTTPS synchronization endpoint. The hosted Angular dashboard shows **Administration** to the account configured in the hosted login file. The site waits for the execution host to confirm each save, start or stop. Use **Refresh boards** after a timeout. An offline host cannot accept changes.
 
 Use the hosted editor for polling intervals, concurrency, model selection within a provider and effort. The local editor retains control over execution mode, providers, agent definitions, workspaces, commands and issue scope. Board state is shared across the two views. Archive content on the hosted site remains a snapshot.
 
@@ -226,7 +226,7 @@ The service reads `~/.darkfactory/users.json` (override with `FACTORY_USERS_FILE
 ```json
 {
   "users": {
-    "gedmarc": {"passwordHash": null, "organizations": ["*"]},
+    "operator": {"administrator": true, "passwordHash": null, "organizations": ["*"]},
     "reader": {"passwordHash": null, "organizations": ["GuicedEE", "JWebMP"]}
   }
 }
@@ -235,8 +235,10 @@ The service reads `~/.darkfactory/users.json` (override with `FACTORY_USERS_FILE
 Run these examples as the account running the monitor. The helper prompts privately for new passwords and stores a salted PBKDF2-SHA256 verifier. A previous standalone owner verifier is no longer used. Set the password once in the new file.
 
 ```powershell
-# Set up gedmarc with full access
-python tools/setup_owner.py
+# Set up an administrator or migrate an existing full-access account without resetting its password
+python tools/setup_owner.py operator --administrator --organizations '*'
+# Revoke administration while retaining full repository access
+python tools/setup_owner.py operator --no-administrator
 # Add a member, or update the grants of an existing member
 python tools/setup_owner.py reader --organizations GuicedEE JWebMP
 # Rotate an existing password

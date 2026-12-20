@@ -107,11 +107,15 @@ import com.jwebmp.core.base.html.DivSimple;
             const owner=role==='owner';
             const account=response.headers.get('X-Monitor-User') || '';
             const signedIn=owner || role==='member';
-            if (this.updated && (account!==this.account || owner!==this.owner || signedIn!==this.signedIn)) {
+            const remote=signedIn && response.headers.get('X-Board-Admin')==='enabled';
+            const administrator=remote || (owner && response.headers.get('X-Monitor-Admin')==='enabled');
+            if (this.updated && (account!==this.account || owner!==this.owner || signedIn!==this.signedIn ||
+                remote!==this.remote || administrator!==this.administrator)) {
                 location.reload();
                 return;
             }
-            this.remote=account==='gedmarc' && response.headers.get('X-Board-Admin')==='enabled';
+            this.remote=remote;
+            this.administrator=administrator;
             this.account=account;
             this.signedIn=signedIn;
             if (!this.updated && signedIn) {

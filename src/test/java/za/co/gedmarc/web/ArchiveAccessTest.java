@@ -47,9 +47,9 @@ class ArchiveAccessTest {
                 INSERT INTO factory_github_work VALUES ('w','2','{"kind":"Comment","body":"restricted"}');
                 """).execute());
             var guest=MonitorUsers.Access.GUEST;
-            var alpha=new MonitorUsers.Access("member",Set.of("alpha"));
-            var beta=new MonitorUsers.Access("reader",Set.of("beta"));
-            var owner=new MonitorUsers.Access("admin",Set.of("*"));
+            var alpha=new MonitorUsers.Access("member",Set.of("alpha"),false);
+            var beta=new MonitorUsers.Access("reader",Set.of("beta"),false);
+            var owner=new MonitorUsers.Access("admin",Set.of("*"),false);
             for (var access : java.util.List.of(guest,alpha,beta,owner)) {
                 var rows=await(GithubArchive.query(db,access,null));
                 var index=new JsonObject(rows.iterator().next().getString("payload"));

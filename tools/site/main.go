@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,7 @@ type message struct {
 
 var inbox = make(chan message, 32)
 var access, signing, login []byte
+var loginName string
 var sessions = map[string]time.Time{}
 var mu sync.Mutex
 var activity = []byte(`{"admin":false,"state":"Waiting","scans":0,"issues":0,"agents":0,"hours":[],"recent":[]}`)
@@ -128,7 +130,7 @@ func monitor(w http.ResponseWriter, r *http.Request) {
 		boardAdmin(w, r)
 	case "POST /api/monitor/login":
 		var user struct{ Username, Password string }
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&user) != nil || user.Username != "gedmarc" || subtle.ConstantTimeCompare([]byte(user.Password), login) != 1 {
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&user) != nil || loginName == "" || user.Username != loginName || subtle.ConstantTimeCompare([]byte(user.Password), login) != 1 {
 			w.WriteHeader(401)
 			return
 		}
@@ -161,7 +163,7 @@ func monitor(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Monitor-Role", "guest")
 		if owner {
 			w.Header().Set("X-Monitor-Role", "member")
-			w.Header().Set("X-Monitor-User", "gedmarc")
+			w.Header().Set("X-Monitor-User", loginName)
 			w.Header().Set("X-Board-Admin", "enabled")
 		}
 		io.WriteString(w, `{"events":[],"calls":[]}`)
@@ -200,7 +202,9 @@ func main() {
 	access = secret("access")
 	signing = secret("signing")
 	name, pwd, ok := strings.Cut(strings.ReplaceAll(string(secret("login")), "\r", ""), "\npassword=")
-	if !ok || name != "username=gedmarc" || len(pwd) < 24 {
+	var prefix bool
+	loginName, prefix = strings.CutPrefix(name, "username=")
+	if !ok || !prefix || !regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`).MatchString(loginName) || len(pwd) < 24 || strings.Contains(pwd, "\n") {
 		log.Fatal("invalid login configuration")
 	}
 	login = []byte(pwd)

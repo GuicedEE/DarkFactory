@@ -83,6 +83,7 @@ public final class MonitorRouter implements VertxRouterConfigurator<MonitorRoute
             if (archive) response.putHeader("X-GitHub-History","enabled");
             var access=access(ctx);
             response.putHeader("X-Monitor-Role",access.role());
+            if (access.administrator()) response.putHeader("X-Monitor-Admin","enabled");
             if (!access.username().isEmpty()) response.putHeader("X-Monitor-User",access.username());
             if (!access.owner()) {
                 response.putHeader("Content-Type","application/json")

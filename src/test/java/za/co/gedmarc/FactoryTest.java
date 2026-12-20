@@ -67,6 +67,7 @@ class FactoryTest {
         var digest=javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec);
         var verifier=Base64.getEncoder().encodeToString(new byte[16])+":"+Base64.getEncoder().encodeToString(digest.getEncoded());
         var users=new JsonObject()
+            .put("operator",new JsonObject().put("administrator",true).put("passwordHash",verifier).put("organizations",new JsonArray().add("*")))
             .put("gedmarc",new JsonObject().put("passwordHash",verifier).put("organizations",new JsonArray().add("*")))
             .put("reader",new JsonObject().put("passwordHash",verifier).put("organizations",new JsonArray().add("Example")));
         var config=new JsonObject().put("users",users);
@@ -87,14 +88,24 @@ class FactoryTest {
                 assertEquals(401,denied.statusCode());
                 assertNull(denied.getHeader("set-cookie"));
             }
+            var viewer=client.postAbs(url+"login").putHeader("Sec-Fetch-Site","same-origin")
+                .sendJsonObject(new JsonObject().put("username","gedmarc").put("password",password).put("administrator",true))
+                .toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
+            assertEquals(200,viewer.statusCode());
+            var viewerCookie=viewer.getHeader("set-cookie").split(";")[0];
+            var deniedAdmin=client.getAbs(url+"admin/settings").putHeader("Sec-Fetch-Site","same-origin")
+                .putHeader("Cookie",viewerCookie).putHeader("X-Monitor-Admin","enabled")
+                .send().toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
+            assertEquals(403,deniedAdmin.statusCode());
             var login=client.postAbs(url+"login").putHeader("Sec-Fetch-Site","same-origin")
-                .sendJsonObject(new JsonObject().put("username","gedmarc").put("password",password))
+                .sendJsonObject(new JsonObject().put("username","operator").put("password",password))
                 .toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
             assertEquals(200,login.statusCode(),login.bodyAsString());
             assertEquals("owner",login.bodyAsString());
             var cookie=login.getHeader("set-cookie").split(";")[0];
             var history=client.getAbs(url+"history").putHeader("Sec-Fetch-Site","same-origin").putHeader("Cookie",cookie);
             assertEquals("owner",history.send().toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).getHeader("X-Monitor-Role"));
+            assertEquals("enabled",history.send().toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).getHeader("X-Monitor-Admin"));
             var settings=client.getAbs(url+"admin/settings").putHeader("Sec-Fetch-Site","same-origin");
             assertEquals(403,settings.send().toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).statusCode());
             var admin=settings.putHeader("Cookie",cookie).send().toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS);
@@ -114,7 +125,7 @@ class FactoryTest {
             control.putHeader("Cookie",cookie);
             assertEquals(200,control.sendJsonObject(command).toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).statusCode());
             assertEquals(400,control.sendJsonObject(command.put("action","all")).toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).statusCode());
-            var change=new JsonObject().put("username","new-user").put("password",UUID.randomUUID().toString())
+            var change=new JsonObject().put("administrator",true).put("username","new-user").put("password",UUID.randomUUID().toString())
                 .put("create",true).put("organizations",new JsonArray().add("Example"));
             var edit=client.postAbs(url+"admin/users").putHeader("Sec-Fetch-Site","same-origin").putHeader("X-Factory-Admin","1");
             assertEquals(403,edit.sendJsonObject(change).toCompletionStage().toCompletableFuture().get(5,TimeUnit.SECONDS).statusCode());
@@ -123,6 +134,7 @@ class FactoryTest {
             assertEquals(200,saved.statusCode());
             assertFalse(saved.bodyAsString().contains("passwordHash"));
             var savedUsers=new JsonObject(Files.readString(file)).getJsonObject("users");
+            assertFalse(savedUsers.getJsonObject("new-user").getBoolean("administrator",false));
             String firstHash=savedUsers.getJsonObject("new-user").getString("passwordHash");
             assertNotEquals(change.getString("password"),firstHash);
             change.put("create",false).put("password",UUID.randomUUID().toString()).put("organizations",new JsonArray().add("Second"));
