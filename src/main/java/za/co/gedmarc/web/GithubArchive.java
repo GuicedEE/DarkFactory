@@ -83,6 +83,7 @@ final class GithubArchive {
             'reports',(SELECT coalesce(json_agg(history),'[]') FROM history),
             'boards', (SELECT coalesce(json_agg(json_build_object(
                 'id',id,'project',(data->>'number')::int,'title',data->>'title',
+                'createdAt',data->>'createdAt','url',data->>'url',
                 'private',coalesce(data->>'public','false')<>'true','organization',split_part(data->>'url','/',5),
                 'state',CASE WHEN id='other' THEN 'UNASSIGNED' WHEN (data->>'closed')::boolean THEN 'CLOSED' ELSE 'OPEN' END
             ) ORDER BY (data->>'number')::int DESC),'[]') FROM boards),

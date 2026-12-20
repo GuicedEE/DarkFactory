@@ -225,7 +225,10 @@ def check_admin(page):
         "hours": [1, 2, 3, 4, 0, 1] * 4,
         "tasks": [{"id": "a", "board": "Example #2", "title": "Example task", "issue": "Example/repo#1"}],
         "workers": [{"run": "a", "agent": "Builder", "role": "IMPLEMENTER", "model": "Example"}]}))
-    settings = dict(github=True, teams=[], users=[dict(username="operator", organizations=["*"], enabled=True, administrator=True)])
+    page.route(URL + "/api/monitor/projects", lambda r: r.fulfill(json={
+        "boards": [dict(board(9, "OPEN"), createdAt=OLD), board(2, "CLOSED"),
+                   dict(board(1, "OPEN"), createdAt=NOW)], "issues": []}))
+    settings = dict(github=True, teams=[dict(organization="Example", project=2, enabled=True)], users=[dict(username="operator", organizations=["*"], enabled=True, administrator=True)])
     settings.update(webhook=True, defaultRunner="Codex", maxIssues=2, maxAgents=4, gitAuth="Test",
         models=[dict(id="Astra63", name="Astra", provider="ChatGPT", runners=["REST", "Codex"]),
                 dict(id="Sonnet55", name="Sonnet", provider="Claude", runners=["REST", "Freehand", "Claude"])],
@@ -291,6 +294,7 @@ def check_admin(page):
     click("Create account")
     expect(page.locator(".feedback")).to_contain_text("Saved reader")
     click("Project boards")
+    expect(page.locator(".board-row a")).to_have_text(["Board 1", "Board 9"])
     click("Select Board 1")
     click("Stop Board 1")
     click("Start Board 1")
@@ -298,7 +302,8 @@ def check_admin(page):
     expect(page.get_by_role("button", name="Start Board 1")).to_be_disabled()
     expect(page.locator(".board-row").first).to_contain_text("Listening")
     expect(page.locator(".hook-state")).to_contain_text("Webhook receiver enabled")
-    expect(page.get_by_role("button", name="Start Board 2")).to_be_disabled()
+    expect(page.locator(".board-row a")).to_have_text(["Board 1", "Board 9"])
+    expect(page.locator(".board-row a").first).to_have_attribute("href", "https://github.com/orgs/Example/projects/1")
     assert controls == ["stop", "start"]
     click("Configure Board 1")
     page.set_viewport_size({"width": 375, "height": 800})

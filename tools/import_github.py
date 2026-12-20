@@ -49,7 +49,7 @@ def connection(name, after=""):
 
 def fetch():
     boards = list(pages("""query($cursor:String){organization(login:"GuicedEE"){
-        projectsV2(first:50,after:$cursor){PAGE nodes{id number title closed url public items{totalCount}}}}}""".replace("PAGE", PAGE),
+        projectsV2(first:50,after:$cursor){PAGE nodes{id number title createdAt closed url public items{totalCount}}}}}""".replace("PAGE", PAGE),
         lambda data: data["organization"]["projectsV2"]))
 
     for board in boards:

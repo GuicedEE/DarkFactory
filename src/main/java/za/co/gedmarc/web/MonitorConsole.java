@@ -70,10 +70,12 @@ final class MonitorConsole {
                 if(!b.project) continue;
                 const key=b.organization.toLowerCase()+'/'+b.project;
                 const old=teams.get(key);
-                teams.set(key,{enabled:false,mode:'MONITOR',...b,key,title:old?.title || b.title,
+                teams.set(key,{enabled:false,mode:'MONITOR',...old,...b,key,title:old?.title || b.title,
                     organization:old?.organization || b.organization});
             }
-            this.teams=[...teams.values()].sort((a,b)=>Number(b.enabled)-Number(a.enabled)||a.title.localeCompare(b.title));
+            this.teams=[...teams.values()].filter(b=>b.state!=='CLOSED')
+                .sort((a,b)=>(Date.parse(b.createdAt)||0)-(Date.parse(a.createdAt)||0)
+                    || b.project-a.project || a.key.localeCompare(b.key));
         }
 
         async manage(tab:string) {
@@ -304,7 +306,8 @@ final class MonitorConsole {
             </div>
             @for(b of teams;track b.key){
               <div class="board-row">
-                <div><strong>{{b.title}}</strong><small>{{b.organization}} / #{{b.project}} · {{pollLabel(b)}}</small></div>
+                <div><strong><a [href]="b.url || 'https://github.com/orgs/'+b.organization+'/projects/'+b.project"
+                    target="_blank" rel="noopener noreferrer">{{b.title}}</a></strong><small>{{b.organization}} / #{{b.project}} · {{pollLabel(b)}}</small></div>
                 <span class="mode-tag">{{b.mode}}</span>
                 <span [class.on]="b.enabled">{{boardState(b)}}</span>
                 <button [disabled]="saving" [attr.aria-label]="'Configure '+b.title" (click)="configureBoard(b)">Configure</button>
