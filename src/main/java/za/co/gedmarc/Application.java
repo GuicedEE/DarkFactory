@@ -29,7 +29,12 @@ public final class Application implements IGuicePostStartup<Application>, IGuice
     @Override public List<Uni<Boolean>> postLoad() {
         running.set(this);
         return List.of(history.initialize().chain(() -> launch.once() ? Uni.createFrom().voidItem()
-            : events.restorePolling().invoke(() -> webhook.connect(vertx,factory))).replaceWith(true));
+            : events.restorePolling().invoke(() -> {
+                webhook.connect(vertx,factory);
+                new za.co.gedmarc.orchestration.SiteBoards(factory,events,history,
+                    Boolean.parseBoolean(com.guicedee.client.Environment.getSystemPropertyOrEnvironment("FACTORY_GITHUB_HISTORY","false")))
+                    .connect(vertx);
+            })).replaceWith(true));
     }
 
     void run() {

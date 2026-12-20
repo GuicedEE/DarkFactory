@@ -377,7 +377,28 @@ class FactoryTest {
             var request=client.post(server.actualPort(),"127.0.0.1","/api/github/webhook")
                 .putHeader("Content-Type","application/json").putHeader("X-GitHub-Event","projects_v2_item")
                 .putHeader("X-GitHub-Delivery","delivery-1").putHeader("X-Hub-Signature-256",sig);
-            events.control(org,15,true).await().atMost(timeout);
+            factory.select(org,15,false).await().atMost(timeout);
+            var site=new za.co.gedmarc.orchestration.SiteBoards(factory,events,history,false);
+            var snapshot=site.snapshot().await().atMost(timeout);
+            assertFalse(snapshot.encode().contains("instructions"));
+            assertFalse(snapshot.encode().contains("workspace"));
+            var edit=snapshot.getJsonArray("boards").stream().map(JsonObject.class::cast)
+                .filter(b->org.equals(b.getString("organization"))).findFirst().orElseThrow();
+            edit.put("action","configure").put("minutes",11).put("concurrency",1);
+            edit.getJsonArray("agents").getJsonObject(0).put("effort","High");
+            assertThrows(IllegalArgumentException.class,()->site.apply(edit.copy().put("mode","RUN")).await().atMost(timeout));
+            var unsafe=edit.copy();
+            unsafe.getJsonArray("agents").getJsonObject(0).put("model","Local");
+            assertThrows(IllegalArgumentException.class,()->site.apply(unsafe).await().atMost(timeout));
+            site.apply(edit).await().atMost(timeout);
+            assertThrows(IllegalArgumentException.class,()->site.apply(edit).await().atMost(timeout));
+            assertEquals(0,scans.get());
+            site.apply(edit.put("revision",1).put("action","start")).await().atMost(timeout);
+            var current=factory.plans.load().await().atMost(timeout).stream()
+                .filter(b->org.equals(b.team().organization())).findFirst().orElseThrow();
+            assertEquals(11,current.minutes());
+            assertEquals(Models.Effort.High,current.team().agents().getFirst().effort());
+            assertTrue(current.polling());
             for(int i=0;i<500 && events.nextPolls().isEmpty();i++) Thread.sleep(10);
             assertEquals(1,scans.get());
             assertEquals(401,request.sendBuffer(body.copy().appendString(" ")).toCompletionStage().toCompletableFuture().get().statusCode());
@@ -388,7 +409,7 @@ class FactoryTest {
             assertEquals(204,request.sendBuffer(body).toCompletionStage().toCompletableFuture().get().statusCode());
             events.webhook(org,"PVT_other",null).await().atMost(timeout);
             assertEquals("Idle",events.status());
-            events.control(org,15,false).await().atMost(timeout);
+            site.apply(edit.put("action","stop")).await().atMost(timeout);
             request.putHeader("X-GitHub-Delivery","delivery-2");
             assertEquals(202,request.sendBuffer(body).toCompletionStage().toCompletableFuture().get().statusCode());
             assertEquals("Idle",events.status());

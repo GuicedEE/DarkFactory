@@ -1,5 +1,4 @@
-// Native HTTPS site backend behind nginx. The site only stores authenticated
-// GitHub notifications and read-only dashboard exports. It cannot run jobs.
+// Native HTTPS site backend behind nginx. The Java factory owns execution policy.
 package main
 
 import (
@@ -121,6 +120,12 @@ func monitor(w http.ResponseWriter, r *http.Request) {
 	mu.Unlock()
 	cookie := http.Cookie{Name: "factory.monitor", Path: "/api/monitor", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}
 	switch r.Method + " " + r.URL.Path {
+	case "GET /api/monitor/admin/settings", "POST /api/monitor/admin/boards":
+		if !owner {
+			w.WriteHeader(403)
+			return
+		}
+		boardAdmin(w, r)
 	case "POST /api/monitor/login":
 		var user struct{ Username, Password string }
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&user) != nil || user.Username != "gedmarc" || subtle.ConstantTimeCompare([]byte(user.Password), login) != 1 {
@@ -157,6 +162,7 @@ func monitor(w http.ResponseWriter, r *http.Request) {
 		if owner {
 			w.Header().Set("X-Monitor-Role", "member")
 			w.Header().Set("X-Monitor-User", "gedmarc")
+			w.Header().Set("X-Board-Admin", "enabled")
 		}
 		io.WriteString(w, `{"events":[],"calls":[]}`)
 	case "GET /api/monitor/activity":
@@ -201,6 +207,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/github/webhook", delivery)
 	mux.HandleFunc("/api/github/inbox", consume)
+	mux.HandleFunc("/api/boards/sync", syncBoards)
 	mux.HandleFunc("/api/monitor/", monitor)
 	server := http.Server{Addr: "127.0.0.1:18765", Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

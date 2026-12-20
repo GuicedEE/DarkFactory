@@ -209,7 +209,13 @@ Provider endpoints and credentials stay on the server. An agent with the same na
 
 Configure an organization webhook for `projects_v2_item`, `issues` and `issue_dependencies`. Send JSON to `https://factory.guiced.net/api/github/webhook` with TLS verification and a random signing secret. Point `FACTORY_WEBHOOK_SECRET_FILE` to the corresponding restricted UTF-8 file on the factory host. Both the site and factory check the signature against the original bytes. Item notifications are matched by organization and project node ID. Issue notifications match explicitly scoped repository issue numbers. The factory queues a normal scan and repeats all eligibility checks before dispatch. Changes to unrelated issues may only be noticed during the fallback scan.
 
-The optional [native site service](../tools/site/README.md) keeps the execution host off the public network. Set `FACTORY_WEBHOOK_INBOX_KEY_FILE` to its separate inbox access key to subscribe over outbound HTTPS. `FACTORY_WEBHOOK_INBOX_HOST` can override the connection address when necessary. TLS still verifies factory.guiced.net. The factory sends only aggregate activity counts and state. Run one subscriber per inbox. In-memory notifications can be lost during an outage. The fallback scan covers these gaps.
+The optional [native site service](../tools/site/README.md) keeps the execution host off the public network. Set `FACTORY_WEBHOOK_INBOX_KEY_FILE` to its separate inbox access key to subscribe over outbound HTTPS. `FACTORY_WEBHOOK_INBOX_HOST` can override the connection address when necessary. TLS still verifies factory.guiced.net. The webhook inbox receives only aggregate activity counts and state. Run one subscriber per inbox. In-memory notifications can be lost during an outage. The fallback scan covers these gaps.
+
+#### Hosted board administration
+
+Set `FACTORY_SITE_BOARDS=true` on the execution host to enable the [hosted board controls](../tools/site/README.md#board-administration). This uses the existing site access key and a separate HTTPS synchronization endpoint. The hosted Angular dashboard shows **Administration** to gedmarc after login. The site waits for the execution host to confirm each save, start or stop. Use **Refresh boards** after a timeout. An offline host cannot accept changes.
+
+Use the hosted editor for polling intervals, concurrency, model selection within a provider and effort. The local editor retains control over execution mode, providers, agent definitions, workspaces, commands and issue scope. Board state is shared across the two views. Archive content on the hosted site remains a snapshot.
 
 #### Monitor accounts
 

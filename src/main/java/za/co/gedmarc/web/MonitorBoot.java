@@ -111,6 +111,7 @@ import com.jwebmp.core.base.html.DivSimple;
                 location.reload();
                 return;
             }
+            this.remote=account==='gedmarc' && response.headers.get('X-Board-Admin')==='enabled';
             this.account=account;
             this.signedIn=signedIn;
             if (!this.updated && signedIn) {

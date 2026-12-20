@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestSignedInbox(t *testing.T) {
@@ -50,7 +51,7 @@ func TestSignedInbox(t *testing.T) {
 		}
 	}
 }
-func TestReadOnly(t *testing.T) {
+func TestSessionRestrictions(t *testing.T) {
 	login = []byte("synthetic-test-password")
 	req := httptest.NewRequest("POST", "/api/monitor/login", bytes.NewBufferString(`{"username":"gedmarc","password":"synthetic-test-password"}`))
 	req.Header.Set("Origin", site)
@@ -72,5 +73,67 @@ func TestReadOnly(t *testing.T) {
 	monitor(w, req)
 	if w.Code != 403 {
 		t.Fatal("remote execution allowed")
+	}
+}
+
+func TestBoardControlAcknowledgement(t *testing.T) {
+	access = bytes.Repeat([]byte("k"), 48)
+	login = []byte("fixture-only")
+	report := func(ack string) *httptest.ResponseRecorder {
+		data := map[string]any{"capacity": 3, "boards": []map[string]any{{"organization": "Example", "project": 1, "mode": "MONITOR", "revision": 3, "polling": ack != "", "enabled": ack != ""}}, "ack": ack, "accepted": true}
+		body, _ := json.Marshal(data)
+		req := httptest.NewRequest("POST", "/api/boards/sync", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+string(access))
+		w := httptest.NewRecorder()
+		syncBoards(w, req)
+		return w
+	}
+	if report("").Code != 204 {
+		t.Fatal("initial report")
+	}
+	send := func(cookie string, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/monitor/admin/boards", bytes.NewBufferString(body))
+		req.Header.Set("Origin", site)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("X-Factory-Admin", "1")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Cookie", "factory.monitor="+cookie)
+		w := httptest.NewRecorder()
+		monitor(w, req)
+		return w
+	}
+	const start = `{"organization":"Example","project":1,"mode":"MONITOR","revision":3,"polling":false,"action":"start"}`
+	if send("fake", start).Code != 403 {
+		t.Fatal("unauthenticated")
+	}
+	sessions["owner"] = time.Now().Add(time.Minute)
+	if send("owner", `{"action":"configure","command":"invalid"}`).Code != 400 {
+		t.Fatal("accepted unknown field")
+	}
+	if send("owner", `{"action":"start","organization":"Other","project":1}`).Code != 409 {
+		t.Fatal("accepted unknown board")
+	}
+	done := make(chan int, 1)
+	go func() { done <- send("owner", start).Code }()
+	var edit struct{ ID, Action string }
+	for i := 0; i < 100; i++ {
+		if next := report(""); next.Code == 200 {
+			json.Unmarshal(next.Body.Bytes(), &edit)
+			break
+		}
+		time.Sleep(time.Millisecond * 10)
+	}
+	if edit.ID == "" || edit.Action != "start" {
+		t.Fatal("missing start")
+	}
+	if report("").Code != 204 {
+		t.Fatal("duplicate start")
+	}
+	report(edit.ID)
+	if <-done != 200 {
+		t.Fatal("missing confirmation")
+	}
+	if send("owner", start).Code != 409 {
+		t.Fatal("stale start accepted")
 	}
 }

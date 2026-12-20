@@ -2,7 +2,7 @@ package za.co.gedmarc.web;
 
 /** Angular state for the live monitor and the separately authorized administration view. */
 final class MonitorConsole {
-    static final String FIELDS="""
+    static final String FIELDS=HostedBoards.FIELDS+"""
         pulse:any;
         pulseFailed=false;
         pulseTimer:any;
@@ -21,11 +21,11 @@ final class MonitorConsole {
         draft:any={kind:'issue',title:'',body:'',target:'',board:''};
         previewing=false;
         receipt:any;
-        get administrator(){return this.owner && this.account==='gedmarc';}
+        get administrator(){return (this.owner || this.remote) && this.account==='gedmarc';}
         get targets(){return [...new Set<string>(this.projects.map(r=>r.repository))].sort();}
         get grants(){return [...new Set<string>([...this.organizations,...this.editor.organizations])].filter(o=>o!=='*').sort();}
         """;
-    static final String METHODS="""
+    static final String METHODS=HostedBoards.METHODS+"""
         async activity() {
             if(this.pulseBusy) return;
             this.pulseBusy=true;
@@ -34,13 +34,14 @@ final class MonitorConsole {
                 if (!response.ok) throw new Error();
                 const p=await response.json();
                 if (!p.hours) return;
-                if(this.updated && this.administrator!==p.admin){ location.reload(); return; }
+                if(this.updated && !this.remote && this.administrator!==p.admin){ location.reload(); return; }
                 const max=Math.max(1,...p.hours);
                 p.bars=p.hours.map((n:number,i:number)=>({height:n?Math.max(9,100*n/max):4,
                     count:n,label:(i===23?'This hour':(23-i)+'h ago')+' · '+n+' events'}));
                 p.count=p.hours.reduce((a:number,b:number)=>a+b,0);
                 for(const job of p.tasks || []) job.workers=p.workers.filter((w:any)=>w.run===job.id);
                 this.pulse=p;
+                if(this.remote && this.panel==='Hosted')this.readRemote();
                 this.pulseFailed=false;
             } catch { this.pulseFailed=true; }
             finally { this.pulseBusy=false; this.cd.markForCheck(); }
@@ -78,9 +79,10 @@ final class MonitorConsole {
         async manage(tab:string) {
             if (this.saving) return;
             this.editing=null;
-            this.panel=tab;
+            this.panel=this.remote && tab?'Hosted':tab;
             this.problem=this.notice='';
             if(!tab) return;
+            if(this.remote){this.remoteDraft=null;this.remoteQuery='';await this.readRemote();return;}
             this.saving=true;
             try { this.applySettings(await this.command('settings')); }
             catch { this.problem='Could not load administration settings.'; }
@@ -213,7 +215,7 @@ final class MonitorConsole {
           </section>
           @if(expanded){
             <div class="live-feed">
-              @if(administrator){
+              @if(administrator && !remote){
                 <h3>Current work</h3>
                 @for(job of pulse.tasks;track job.id){
                   <div class="live-event"><strong>{{job.board}}</strong>
@@ -228,7 +230,7 @@ final class MonitorConsole {
               <h3>Recent activity · Latest 50 events</h3>
               @for(event of pulse.recent;track $index){
                 <div class="live-event"><time>{{time(event.ts)}}</time><strong>{{event.state}}</strong>
-                  @if(administrator){<span>{{event.organization}} #{{event.project}} · {{event.issue || 'Board scan'}} {{event.agent}} {{event.model}}</span>}
+                  @if(administrator && !remote){<span>{{event.organization}} #{{event.project}} · {{event.issue || 'Board scan'}} {{event.agent}} {{event.model}}</span>}
                 </div>
               } @empty {<div class="sub">No events recorded yet.</div>}
             </div>
@@ -236,13 +238,14 @@ final class MonitorConsole {
         } @else if(pulseFailed){<div class="notice">Live activity unavailable. Retrying…</div>}
         """;
     static final String ADMIN="""
-        <nav class="admin-tabs" aria-label="Administration">
+        @if(!remote){<nav class="admin-tabs" aria-label="Administration">
           @for(tab of ['Users','Project boards','Requests'];track tab){
             <button [attr.aria-pressed]="panel===tab" [disabled]="saving" (click)="manage(tab)">{{tab}}</button>
           }
-        </nav>
+        </nav>}
         @if(problem){<div class="feedback bad" role="alert">{{problem}}</div>}
         @if(notice){<div class="feedback" role="status">{{notice}}</div>}
+        """+HostedBoards.TEMPLATE+"""
         @if(panel==='Users'){
           <div class="admin-grid">
             <section class="admin-box">

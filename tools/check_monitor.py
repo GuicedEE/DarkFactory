@@ -144,6 +144,49 @@ def check(page):
     assert page.evaluate("document.body.scrollWidth") == 375
 
 
+def check_hosted(page):
+    page.clock.set_fixed_time(NOW)
+    page.set_default_timeout(6000)
+    page.route(URL + "/api/monitor/**", fixture)
+    page.route(URL + "/api/monitor/history", lambda r: r.fulfill(
+        json={"events": [], "calls": []}, headers={"X-GitHub-History": "enabled",
+            "X-Monitor-Role": "member", "X-Monitor-User": "gedmarc", "X-Board-Admin": "enabled"}))
+    row = dict(organization="Example", project=1, title="Board 1", mode="MONITOR",
+        revision=0, minutes=30, concurrency=1, enabled=False, polling=False, label="ready",
+        agents=[dict(name="Builder", role="IMPLEMENTER", effort="Light", model="Astra63",
+                     options=[dict(id="Astra63", label="Astra")])])
+    actions = []
+    def settings(route):
+        if route.request.method == "POST":
+            data = route.request.post_data_json
+            actions.append(data["action"])
+            if data["action"] == "configure":
+                assert data["agents"][0]["effort"] == "High" and data["minutes"] == 12
+                row.update(minutes=12, revision=1)
+                row["agents"][0]["effort"] = "High"
+            else:
+                row["enabled"] = row["polling"] = data["action"] == "start"
+        route.fulfill(json={"boards": [row], "capacity": 4})
+    page.route(URL + "/api/monitor/admin/**", settings)
+    page.goto(URL, wait_until="domcontentloaded")
+    def click(name):
+        page.get_by_role("button", name=name, exact=True).click()
+    click("Administration")
+    click("Configure Board 1")
+    page.get_by_label("Fallback interval (minutes)").fill("12")
+    page.locator(".hosted .agent-card select").last.select_option("High")
+    page.set_viewport_size({"width": 375, "height": 800})
+    assert page.evaluate("document.body.scrollWidth") == 375
+    click("Save configuration")
+    expect(page.locator(".board-row")).to_contain_text("12 min")
+    click("Start Board 1")
+    expect(page.locator(".board-row")).to_contain_text("Listening")
+    click("Stop Board 1")
+    expect(page.locator(".board-row")).to_contain_text("Stopped")
+    assert actions == ["configure", "start", "stop"]
+    assert page.evaluate("document.body.scrollWidth") == 375
+
+
 def check_admin(page):
     page.clock.set_fixed_time(NOW)
     page.set_default_timeout(5000)
@@ -355,6 +398,7 @@ if __name__ == "__main__":
         try:
             check(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))
             check_admin(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))
+            check_hosted(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))
             check_login(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))
             check_owners(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))
             check_estimates(browser.new_page(locale="en-US", timezone_id="Africa/Johannesburg"))
